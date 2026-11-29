@@ -91,7 +91,7 @@ const synth=window.speechSynthesis;
 const res={};
 function show(){
   $("phrase").textContent=P[lang].t;$("zh").textContent=P[lang].z;
-  const items=[...P[lang].w,[P[lang].t.replace(/[.,、。]/g,""),"整句"]];
+  const items=[...P[lang].w,[P[lang].t.replace(/[.,、。]/g,""),"單字都過再練"]];
   $("chips").innerHTML=items.map((x,i)=>`<button class="chip" data-i="${i}"><b></b><span></span></button>`).join("");
   [...$("chips").children].forEach((c,i)=>{c.querySelector("b").textContent=i<items.length-1?items[i][0]:"整句";c.querySelector("span").textContent=items[i][1];c.dataset.t=items[i][0];c.dataset.a=(items[i][2]||[]).join("|")});
   pick(0);
