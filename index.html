@@ -13,8 +13,8 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC
 h1{font-size:26px;font-weight:900;margin:4px 0 4px}
 .sub{color:var(--sub);font-size:14px;margin:0 0 14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
-.tabs{display:flex;gap:8px;margin-bottom:12px}
-.tabs button{flex:1;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;min-height:44px;font:700 16px "Noto Sans TC"}
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:12px}
+.tabs button{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;min-height:44px;font:700 16px "Noto Sans TC"}
 .tabs button.on{background:var(--sel);color:var(--blue);border-color:var(--sel)}
 .phrase{font-size:24px;font-weight:700}
 .zh{color:var(--sub);font-size:14px}
@@ -41,11 +41,13 @@ ul{margin:0;padding-left:20px}li{margin:4px 0}
 </head>
 <body>
 <h1>口說測試</h1>
-<p class="sub">確認這支手機能不能播示範音、聽懂印尼語和越南語。</p>
+<p class="sub">確認這支手機能不能播示範音、聽懂四種語言。</p>
 
 <div class="tabs" id="tabs">
   <button data-l="id-ID" class="on">印尼語</button>
   <button data-l="vi-VN">越南語</button>
+  <button data-l="ja-JP">日語</button>
+  <button data-l="ko-KR">韓語</button>
 </div>
 
 <div class="card">
@@ -76,22 +78,26 @@ ul{margin:0;padding-left:20px}li{margin:4px 0}
 const P={"id-ID":{t:"Selamat pagi, saya petugas meteran gas.",z:"早安，我是瓦斯抄表員。",
            w:[["Selamat","祝、平安"],["pagi","早上"],["saya","我"],["petugas","工作人員"],["meteran","表"],["gas","瓦斯"]]},
          "vi-VN":{t:"Xin chào, tôi đến đọc đồng hồ ga.",z:"你好，我來抄瓦斯表。",
-           w:[["Xin chào","你好"],["tôi","我"],["đến","來"],["đọc","讀、抄"],["đồng hồ","錶"],["ga","瓦斯"]]}};
-let lang="id-ID",target="",rate=0.7;const done={};
+           w:[["Xin chào","你好"],["tôi","我"],["đến","來"],["đọc","讀、抄"],["đồng hồ","錶"],["ga","瓦斯"]]},
+         "ja-JP":{t:"おはようございます、ガスの検針に来ました。",z:"早安，我來抄瓦斯表。",cjk:1,
+           w:[["おはようございます","ohayō gozaimasu・早安",["お早うございます"]],["ガス","gasu・瓦斯",["gas"]],["検針","kenshin・抄表",["けんしん"]],["来ました","kimashita・來了",["きました"]]]},
+         "ko-KR":{t:"안녕하세요, 가스 검침하러 왔습니다.",z:"你好，我來抄瓦斯表。",
+           w:[["안녕하세요","annyeonghaseyo・你好"],["가스","gaseu・瓦斯"],["검침하러","geomchimhareo・來抄表"],["왔습니다","watseumnida・來了"]]}};
+let lang="id-ID",target="",alts=[],rate=0.7;const done={};
 const $=id=>document.getElementById(id);
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const synth=window.speechSynthesis;
 const res={};
 function show(){
   $("phrase").textContent=P[lang].t;$("zh").textContent=P[lang].z;
-  const items=[...P[lang].w,[P[lang].t.replace(/[.,]/g,""),"整句"]];
+  const items=[...P[lang].w,[P[lang].t.replace(/[.,、。]/g,""),"整句"]];
   $("chips").innerHTML=items.map((x,i)=>`<button class="chip" data-i="${i}"><b></b><span></span></button>`).join("");
-  [...$("chips").children].forEach((c,i)=>{c.querySelector("b").textContent=i<items.length-1?items[i][0]:"整句";c.querySelector("span").textContent=items[i][1];c.dataset.t=items[i][0]});
+  [...$("chips").children].forEach((c,i)=>{c.querySelector("b").textContent=i<items.length-1?items[i][0]:"整句";c.querySelector("span").textContent=items[i][1];c.dataset.t=items[i][0];c.dataset.a=(items[i][2]||[]).join("|")});
   pick(0);
 }
 function pick(i){
   const cs=[...$("chips").children];cs.forEach((c,j)=>{c.classList.toggle("on",j===i);c.classList.toggle("done",!!done[lang+c.dataset.t])});
-  target=cs[i].dataset.t;$("tgt").textContent=target;$("heard").textContent="";$("verdict").textContent="";
+  target=cs[i].dataset.t;alts=cs[i].dataset.a?cs[i].dataset.a.split("|"):[];$("tgt").textContent=target;$("heard").textContent="";$("verdict").textContent="";
 }
 function speak(){
   if(!synth)return;synth.cancel();
@@ -105,16 +111,15 @@ function renderChecks(){
   const items=[
     ["語音辨識功能",SR?"有":"沒有"],
     ["示範音功能",synth?"有":"沒有"],
-    ["印尼語聲音",voicesFor("id-ID").map(v=>v.name).join("、")||"沒找到"],
-    ["越南語聲音",voicesFor("vi-VN").map(v=>v.name).join("、")||"沒找到"],
-    ["印尼語辨識",res["id-ID"]||"還沒測"],
-    ["越南語辨識",res["vi-VN"]||"還沒測"]];
+    ...[["id-ID","印尼語"],["vi-VN","越南語"],["ja-JP","日語"],["ko-KR","韓語"]].flatMap(([c,n])=>[
+      [n+"聲音",voicesFor(c).slice(0,2).map(v=>v.name).join("、")||"沒找到"],
+      [n+"辨識",res[c]||"還沒測"]])];
   $("checks").innerHTML=items.map(([k,v])=>`<li>${k}：<span class="mono"></span></li>`).join("");
   [...$("checks").querySelectorAll(".mono")].forEach((s,i)=>s.textContent=items[i][1]);
   $("checks").insertAdjacentHTML("beforeend",'<li class="mono"></li>');
   $("checks").lastChild.textContent=navigator.userAgent;
 }
-function norm(s){return s.toLowerCase().normalize("NFC").replace(/[.,!?。，]/g,"").trim()}
+function norm(s){return s.toLowerCase().normalize("NFC").replace(/[.,!?。，、]/g,"").trim()}
 $("tabs").addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;
   lang=b.dataset.l;[...$("tabs").children].forEach(x=>x.classList.toggle("on",x===b));show();
@@ -134,8 +139,17 @@ $("rec").addEventListener("click",()=>{
     $("rec").disabled=false;$("rec").textContent="● 按我開始唸";
     const got=final||$("heard").textContent;
     if(!got){if(!res[lang]||!res[lang].startsWith("錯誤"))res[lang]="沒聽到聲音";renderChecks();return}
-    const a=norm(target).split(/\s+/),b=new Set(norm(got).split(/\s+/));
-    const hit=a.filter(w=>b.has(w)).length,pct=Math.round(hit/a.length*100);
+    let pct;
+    if(P[lang].cjk){
+      const g=norm(got).replace(/\s/g,"");
+      if([target,...alts].some(x=>g.includes(norm(x).replace(/\s/g,""))))pct=100;
+      else{const a=[...norm(target).replace(/\s/g,"")];const pool=[...g];let hit=0;
+        for(const ch of a){const k=pool.indexOf(ch);if(k>=0){hit++;pool.splice(k,1)}}pct=Math.round(hit/a.length*100)}
+    }else{
+      const a=norm(target).split(/\s+/),b=new Set(norm(got).split(/\s+/));
+      pct=Math.round(a.filter(w=>b.has(w)).length/a.length*100);
+      if(alts.some(x=>norm(got).includes(norm(x))))pct=100;
+    }
     const pass=pct>=80;
     $("verdict").className="verdict "+(pass?"ok":"bad");
     $("verdict").textContent=(pass?"過關 ":"再試一次 ")+pct+"%";
