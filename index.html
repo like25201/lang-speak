@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>口說測試</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#F2F5FB;--card:#fff;--ink:#142038;--sub:#55627D;--line:#D9E1EF;--blue:#1747A6;--teal:#0891B2;--sel:#E3ECFB;--ok:#157347;--bad:#C62828}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",sans-serif;padding:16px 16px 40px}
+h1{font-size:26px;font-weight:900;margin:4px 0 4px}
+.sub{color:var(--sub);font-size:14px;margin:0 0 14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.tabs{display:flex;gap:8px;margin-bottom:12px}
+.tabs button{flex:1;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;min-height:44px;font:700 16px "Noto Sans TC"}
+.tabs button.on{background:var(--sel);color:var(--blue);border-color:var(--sel)}
+.phrase{font-size:24px;font-weight:700}
+.zh{color:var(--sub);font-size:14px}
+.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.btn{flex:1;min-height:48px;border:0;border-radius:999px;font:700 16px "Noto Sans TC";color:#fff;background:linear-gradient(90deg,var(--blue),var(--teal))}
+.btn.ghost{background:#fff;color:var(--blue);border:1px solid var(--line)}
+.btn:disabled{opacity:.5}
+.heard{font-family:"JetBrains Mono",monospace;font-size:18px;min-height:28px;margin-top:10px;word-break:break-word}
+.verdict{font-weight:900;font-size:18px;margin-top:6px}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+ul{margin:0;padding-left:20px}li{margin:4px 0}
+.mono{font-family:"JetBrains Mono",monospace;font-size:13px}
+</style>
+</head>
+<body>
+<h1>口說測試</h1>
+<p class="sub">確認這支手機能不能播示範音、聽懂印尼語和越南語。</p>
+
+<div class="tabs" id="tabs">
+  <button data-l="id-ID" class="on">印尼語</button>
+  <button data-l="vi-VN">越南語</button>
+</div>
+
+<div class="card">
+  <div class="phrase" id="phrase"></div>
+  <div class="zh" id="zh"></div>
+  <div class="row">
+    <button class="btn ghost" id="play">▶ 播示範音</button>
+    <button class="btn" id="rec">● 按我開始唸</button>
+  </div>
+  <div class="heard" id="heard"></div>
+  <div class="verdict" id="verdict"></div>
+</div>
+
+<div class="card">
+  <b>檢查結果</b>
+  <ul id="checks"></ul>
+  <p class="zh">測完請把這張卡截圖傳給我。</p>
+</div>
+
+<script>
+{
+const P={"id-ID":{t:"Selamat pagi, saya petugas meteran gas.",z:"早安，我是瓦斯抄表員。"},
+         "vi-VN":{t:"Xin chào, tôi đến đọc đồng hồ ga.",z:"你好，我來抄瓦斯表。"}};
+let lang="id-ID";
+const $=id=>document.getElementById(id);
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const synth=window.speechSynthesis;
+const res={};
+function show(){
+  $("phrase").textContent=P[lang].t;$("zh").textContent=P[lang].z;
+  $("heard").textContent="";$("verdict").textContent="";
+}
+function voicesFor(l){return synth?synth.getVoices().filter(v=>v.lang.replace("_","-").toLowerCase().startsWith(l.slice(0,2))):[]}
+function renderChecks(){
+  const items=[
+    ["語音辨識功能",SR?"有":"沒有"],
+    ["示範音功能",synth?"有":"沒有"],
+    ["印尼語聲音",voicesFor("id-ID").map(v=>v.name).join("、")||"沒找到"],
+    ["越南語聲音",voicesFor("vi-VN").map(v=>v.name).join("、")||"沒找到"],
+    ["印尼語辨識",res["id-ID"]||"還沒測"],
+    ["越南語辨識",res["vi-VN"]||"還沒測"]];
+  $("checks").innerHTML=items.map(([k,v])=>`<li>${k}：<span class="mono"></span></li>`).join("");
+  [...$("checks").querySelectorAll(".mono")].forEach((s,i)=>s.textContent=items[i][1]);
+  $("checks").insertAdjacentHTML("beforeend",'<li class="mono"></li>');
+  $("checks").lastChild.textContent=navigator.userAgent;
+}
+function norm(s){return s.toLowerCase().normalize("NFC").replace(/[.,!?。，]/g,"").trim()}
+$("tabs").addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b)return;
+  lang=b.dataset.l;[...$("tabs").children].forEach(x=>x.classList.toggle("on",x===b));show();
+});
+$("play").addEventListener("click",()=>{
+  if(!synth){$("verdict").textContent="這支手機不能播示範音";return}
+  synth.cancel();
+  const u=new SpeechSynthesisUtterance(P[lang].t);u.lang=lang;u.rate=.85;
+  const v=voicesFor(lang)[0];if(v)u.voice=v;
+  synth.speak(u);
+});
+$("rec").addEventListener("click",()=>{
+  if(!SR){$("verdict").className="verdict bad";$("verdict").textContent="這個瀏覽器不支援語音辨識";res[lang]="不支援";renderChecks();return}
+  const r=new SR();r.lang=lang;r.interimResults=true;r.maxAlternatives=3;
+  $("rec").disabled=true;$("rec").textContent="聽你唸中…";$("heard").textContent="";$("verdict").textContent="";
+  let final="";
+  r.onresult=e=>{let t="";for(const x of e.results){t+=x[0].transcript;if(x.isFinal)final=t}$("heard").textContent=t};
+  r.onerror=e=>{res[lang]="錯誤 "+e.error;$("verdict").className="verdict bad";$("verdict").textContent="辨識失敗："+e.error;renderChecks()};
+  r.onend=()=>{
+    $("rec").disabled=false;$("rec").textContent="● 按我開始唸";
+    const got=final||$("heard").textContent;
+    if(!got){if(!res[lang]||!res[lang].startsWith("錯誤"))res[lang]="沒聽到聲音";renderChecks();return}
+    const a=norm(P[lang].t).split(/\s+/),b=new Set(norm(got).split(/\s+/));
+    const hit=a.filter(w=>b.has(w)).length,pct=Math.round(hit/a.length*100);
+    const pass=pct>=80;
+    $("verdict").className="verdict "+(pass?"ok":"bad");
+    $("verdict").textContent=(pass?"過關 ":"再試一次 ")+pct+"%";
+    res[lang]="可用（"+pct+"%）";renderChecks();
+  };
+  try{r.start()}catch(err){res[lang]="無法啟動";renderChecks();$("rec").disabled=false}
+});
+if(synth)synth.onvoiceschanged=renderChecks;
+show();renderChecks();
+}
+</script>
+</body>
+</html>
