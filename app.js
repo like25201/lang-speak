@@ -144,7 +144,7 @@ function speak(text, opt = {}) {
     u.lang = code; u.rate = opt.rate || RATES[S.speed] || RATES.mid;
     const v = voiceFor(code); if (v) u.voice = v;
     else if (voices.length && !warnedVoice[code]) { warnedVoice[code] = 1; toast("找不到" + L[opt.lang || S.lang].name + "語音：到 iPhone 設定 → 輔助使用 → 朗讀內容 → 聲音 下載"); }
-    let done = false; const fin = () => { if (!done) { done = true; if (curU === u) curU = null; res(); } };
+    let done = false; const fin = () => { if (!done) { done = true; lastEnd = Date.now(); if (curU === u) curU = null; res(); } };
     u.onend = fin; u.onerror = fin;
     curU = u; // 保留參照，避免 utterance 被回收後 onend 不觸發
     setTimeout(fin, 1500 + text.length * 220 / u.rate);
@@ -155,7 +155,7 @@ function speak(text, opt = {}) {
 let playGen = 0;
 const stopPlay = () => { playGen++; };
 
-let cur = null, silT = 0, maxT = 0; // cur：目前這一次錄音
+let cur = null, silT = 0, maxT = 0, lastEnd = 0; // cur：目前這一次錄音；lastEnd：上次錄音或示範音結束的時間
 // discard=true：丟棄這次結果（換畫面、換目標、播示範音時），並馬上釋放，讓下一次錄音可以開始
 function stopRec(discard) {
   clearTimeout(silT); clearTimeout(maxT);
@@ -166,7 +166,7 @@ function stopRec(discard) {
   clearTimeout(c.forceT); c.forceT = setTimeout(() => { try { c.r.abort(); } catch (e) {} c.finish(); }, 1000);
 }
 // 錄音一次；ui 需要 btn、heard、status 元素；回傳辨識文字（失敗為 ""，被取消為 null）
-function listen(ui) {
+function listen(ui, retried) {
   return new Promise(res => {
     if (cur) {
       if (cur.ui.btn === ui.btn) { stopRec(false); return res(null); } // 同一顆按鈕：按我停
@@ -177,29 +177,31 @@ function listen(ui) {
     stopPlay();
     let r;
     try { r = new SR(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; return res(""); }
-    const c = { r, ui, done: false, discard: false, forceT: 0 };
+    const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false };
     cur = c;
     r.lang = L[S.lang].code; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
     let fin = "", last = "";
     ui.btn.textContent = "■ 唸完按我停"; ui.btn.classList.add("rec-on");
     ui.heard.textContent = ""; ui.status.textContent = "啟動麥克風…";
     c.finish = () => {
-      if (c.done) return; c.done = true;
+      if (c.done) return; c.done = true; lastEnd = Date.now();
       clearTimeout(c.forceT);
       if (cur === c) { cur = null; clearTimeout(silT); clearTimeout(maxT); }
       ui.btn.textContent = "● 按我開始唸"; ui.btn.classList.remove("rec-on");
       if (c.discard) { ui.status.textContent = ""; return res(null); }
       const got = (fin || last).trim();
+      // iOS 剛結束上一次錄音／示範音時，新的麥克風會無聲結束：什麼都沒聽到又很快結束，自動重試一次
+      if (!got && !retried && !c.heardAny && Date.now() - c.t0 < 2500 && !/錯誤|拒絕/.test(ui.status.textContent)) { ui.status.textContent = "重新啟動麥克風…"; return setTimeout(() => listen(ui, true).then(res), 700); }
       if (!got && !/錯誤|拒絕/.test(ui.status.textContent)) ui.status.textContent = "沒聽到聲音，再試一次";
       else if (got) ui.status.textContent = "";
       res(got);
     };
     r.onstart = () => { if (!c.done) ui.status.textContent = "請唸"; };
-    r.onspeechstart = () => { if (!c.done) ui.status.textContent = "聽到聲音了"; };
+    r.onspeechstart = () => { c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
     r.onresult = e => {
       if (c.done) return;
       let t = ""; for (let j = 0; j < e.results.length; j++) { const x = e.results[j]; t += x[0].transcript; if (x.isFinal) fin = t; }
-      last = t; ui.heard.textContent = t; ui.status.textContent = "辨識中";
+      c.heardAny = true; last = t; ui.heard.textContent = t; ui.status.textContent = "辨識中";
       clearTimeout(silT); silT = setTimeout(() => { if (cur === c) stopRec(false); }, 1500);
     };
     r.onerror = e => {
@@ -208,7 +210,13 @@ function listen(ui) {
     };
     r.onend = () => c.finish();
     maxT = setTimeout(() => { if (cur === c) stopRec(false); }, 8000);
-    try { r.start(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
+    const begin = () => {
+      if (c.done) return;
+      try { r.start(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
+    };
+    // 距離上次錄音／示範音結束不到 0.6 秒就先等一下，iOS 的麥克風還沒釋放
+    const wait = Math.max(0, 600 - (Date.now() - lastEnd));
+    if (wait > 50) setTimeout(begin, wait); else begin();
   });
 }
 const recording = () => !!cur;
