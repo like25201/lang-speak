@@ -64,6 +64,7 @@ ul{margin:0;padding-left:20px}li{margin:4px 0}
   </div>
   <div class="heard" id="heard"></div>
   <div class="verdict" id="verdict"></div>
+  <div class="zh" id="dbg"></div>
   <p class="zh">先點單字一個一個練，都會了再點「整句」。</p>
 </div>
 
@@ -128,17 +129,28 @@ $("play").addEventListener("click",()=>{
   if(!synth){$("verdict").textContent="這支手機不能播示範音";return}
   speak();
 });
+let rec=null,silT=null,maxT=null;
+function stopRec(){clearTimeout(silT);clearTimeout(maxT);if(rec){try{rec.stop()}catch(e){}}}
 $("rec").addEventListener("click",()=>{
+  if(rec){stopRec();return}
   if(!SR){$("verdict").className="verdict bad";$("verdict").textContent="這個瀏覽器不支援語音辨識";res[lang]="不支援";renderChecks();return}
-  const r=new SR();r.lang=lang;r.interimResults=true;r.maxAlternatives=3;
-  $("rec").disabled=true;$("rec").textContent="聽你唸中…";$("heard").textContent="";$("verdict").textContent="";
-  let final="";
-  r.onresult=e=>{let t="";for(const x of e.results){t+=x[0].transcript;if(x.isFinal)final=t}$("heard").textContent=t};
-  r.onerror=e=>{res[lang]="錯誤 "+e.error;$("verdict").className="verdict bad";$("verdict").textContent="辨識失敗："+e.error;renderChecks()};
+  if(synth)synth.cancel();
+  const r=new SR();rec=r;r.lang=lang;r.interimResults=true;r.continuous=false;r.maxAlternatives=3;
+  $("rec").textContent="■ 唸完按我停";$("heard").textContent="";$("verdict").textContent="";$("dbg").textContent="啟動中…";
+  let final="",errd=false;
+  const log=s=>{$("dbg").textContent=s};
+  r.onstart=()=>log("麥克風已開，請唸");
+  r.onaudiostart=()=>log("收音中");
+  r.onspeechstart=()=>log("聽到聲音了");
+  r.onresult=e=>{let t="";for(const x of e.results){t+=x[0].transcript;if(x.isFinal)final=t}$("heard").textContent=t;log("辨識中");
+    clearTimeout(silT);silT=setTimeout(stopRec,1500)};
+  r.onerror=e=>{errd=true;res[lang]="錯誤 "+e.error;$("verdict").className="verdict bad";$("verdict").textContent="辨識失敗："+e.error;renderChecks()};
   r.onend=()=>{
-    $("rec").disabled=false;$("rec").textContent="● 按我開始唸";
+    clearTimeout(silT);clearTimeout(maxT);rec=null;
+    $("rec").textContent="● 按我開始唸";
     const got=final||$("heard").textContent;
-    if(!got){if(!res[lang]||!res[lang].startsWith("錯誤"))res[lang]="沒聽到聲音";renderChecks();return}
+    if(!got){if(!errd)res[lang]="沒聽到聲音";if(!errd){$("verdict").className="verdict bad";$("verdict").textContent="沒聽到聲音，再試一次"}renderChecks();log("已結束（沒收到文字）");return}
+    log("已結束");
     let pct;
     if(P[lang].cjk){
       const g=norm(got).replace(/\s/g,"");
@@ -153,10 +165,11 @@ $("rec").addEventListener("click",()=>{
     const pass=pct>=80;
     $("verdict").className="verdict "+(pass?"ok":"bad");
     $("verdict").textContent=(pass?"過關 ":"再試一次 ")+pct+"%";
-    if(pass){done[lang+target]=1;const cs=[...$("chips").children];cs.forEach(c=>c.classList.toggle("done",!!done[lang+c.dataset.t]))}
+    if(pass){done[lang+target]=1;[...$("chips").children].forEach(c=>c.classList.toggle("done",!!done[lang+c.dataset.t]))}
     res[lang]="可用（"+target+"：聽到「"+got+"」，"+pct+"%）";renderChecks();
   };
-  try{r.start()}catch(err){res[lang]="無法啟動";renderChecks();$("rec").disabled=false}
+  maxT=setTimeout(stopRec,8000);
+  try{r.start()}catch(err){rec=null;res[lang]="無法啟動 "+err.message;renderChecks();$("rec").textContent="● 按我開始唸"}
 });
 if(synth)synth.onvoiceschanged=renderChecks;
 show();renderChecks();
