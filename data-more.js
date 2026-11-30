@@ -1,12 +1,12 @@
 // 擴充資料：初中高階（CEFR：初階 A1–A2、中階 B1–B2、高階 C1–C2）＋日語、韓語
 // 句子陣列：[s, t, z, p, q]；s = "O" 對方 / "Y" 你；p = 拼音（日韓用，印尼越南留空）；q = 1 放進速查
-// 額外句：[t, z, p, q]
+// 額外句：[t, z, p, q, alt]；alt = 辨識常見的其他寫法（陣列，評分取最高分）
 (function () {
   const L = window.LANGS;
   const mk = (lv, title, role, lines, extra) => ({
     lv, title, role: role || undefined,
-    lines: lines.map(([s, t, z, p, q]) => ({ s, t, z, p: p || undefined, q: q || undefined })),
-    extra: extra.map(([t, z, p, q]) => ({ t, z, p: p || undefined, q: q || undefined }))
+    lines: lines.map(([s, t, z, p, q, alt]) => ({ s, t, z, p: p || undefined, q: q || undefined, alt: alt || undefined })),
+    extra: extra.map(([t, z, p, q, alt]) => ({ t, z, p: p || undefined, q: q || undefined, alt: alt || undefined }))
   });
   const addLex = (lang, o) => { for (const k of Object.keys(o)) if (!Object.prototype.hasOwnProperty.call(L[lang].lex, k)) L[lang].lex[k] = [o[k], ""]; };
 
@@ -52,7 +52,7 @@
       ["Y","Kurs hari ini bagus atau tidak?","今天匯率好不好？","",1],
       ["O","Lumayan, lebih tinggi dari minggu lalu.","還不錯，比上禮拜高。"],
       ["Y","Kalau mau beli bumbu Indonesia, toko mana yang paling murah?","如果要買印尼調味料，哪家店最便宜？"],
-      ["O","Agak mahal, tapi barangnya lengkap.","有點貴，但東西很齊全。"]],
+      ["O","Toko dekat stasiun paling murah, barangnya juga lengkap.","車站附近那家最便宜，東西也很齊全。"]],
       [["Bisa kurang sedikit?","可以便宜一點嗎？","",1],["Saya mau beli kartu telepon.","我要買電話卡。"]]),
     mk(2, "說說你的看法", "", [
       ["Y","Menurut kamu, cuaca di Taiwan bagaimana?","你覺得台灣天氣怎樣？","",1],
@@ -68,7 +68,7 @@
       ["Y","Setelah itu mau perpanjang atau pulang?","之後要續約還是回去？","",1],
       ["O","Saya belum tahu. Mungkin pulang dulu.","我還不知道。可能先回去。"],
       ["Y","Kalau nanti pulang, uang tabunganmu mau dipakai untuk apa?","如果之後回去，存的錢想拿來做什麼？"],
-      ["O","Iya, saya ingin buka warung makan sendiri.","對，我想開自己的小吃店。"]],
+      ["O","Saya ingin buka warung makan sendiri.","我想開自己的小吃店。"]],
       [["Semoga mimpimu tercapai.","希望你的夢想實現。","",1],["Nanti kita tetap kontak, ya.","之後我們保持聯絡喔。","",1]]),
 
     mk(3, "在台灣工作值得嗎", "", [
@@ -189,7 +189,7 @@
       ["Y","Tỷ giá hôm nay có tốt không?","今天匯率好嗎？","",1],
       ["O","Cũng được, cao hơn tuần trước.","還可以，比上週高。"],
       ["Y","Nếu muốn mua gia vị Việt Nam thì cửa hàng nào rẻ nhất?","如果要買越南調味料，哪家店最便宜？"],
-      ["O","Hơi đắt, nhưng có đủ thứ.","有點貴，但什麼都有。"]],
+      ["O","Cửa hàng gần ga rẻ nhất, lại có đủ thứ.","車站附近那家最便宜，而且什麼都有。"]],
       [["Bớt cho anh một chút được không?","算我便宜一點好嗎？","",1],["Anh muốn mua thẻ điện thoại.","我想買電話卡。"]]),
     mk(2, "說說你的看法", "", [
       ["Y","Em thấy thời tiết ở Đài Loan thế nào?","你覺得台灣天氣如何？","",1],
@@ -205,7 +205,7 @@
       ["Y","Sau đó em gia hạn hay về nước?","之後你續約還是回國？","",1],
       ["O","Em chưa biết. Có lẽ về nhà trước đã.","我還不知道。可能先回家。"],
       ["Y","Nếu về nước thì em định dùng tiền tiết kiệm để làm gì?","如果回國，你打算用存的錢做什麼？"],
-      ["O","Có ạ, em muốn mở một quán ăn nhỏ.","想，我想開一間小餐館。"]],
+      ["O","Em muốn mở một quán ăn nhỏ.","我想開一間小餐館。"]],
       [["Chúc em đạt được ước mơ.","祝你實現夢想。","",1],["Sau này mình vẫn giữ liên lạc nhé.","以後我們保持聯絡喔。","",1]]),
 
     mk(3, "在台灣工作值得嗎", "", [
@@ -462,6 +462,7 @@
       [["無理しないでね。","別勉強自己喔。","Muri shinaide ne.",1],["いつでも話を聞くよ。","我隨時聽你說。","Itsudemo hanashi o kiku yo.",1]])
   );
   Object.assign(L.ja.lex, {
+    "何名様":["幾位",""],"何回":["幾次",""],"何か":["什麼（東西）",""],"何人":["幾個人",""],
     "はじめまして":["初次見面",""],"ジョージ":["George（換成你的名字）",""],"です":["是",""],"ですか":["是…嗎",""],"から":["從",""],"来ました":["來了",""],
     "台湾":["台灣",""],"日本":["日本",""],"はい":["是、對",""],"初めて":["第一次",""],"よろしくお願いします":["請多指教",""],"おはようございます":["早安",""],
     "ありがとうございます":["謝謝",""],"すみません":["不好意思",""],"駅":["車站",""],"どこ":["哪裡",""],"歩いて":["走路",""],"何分":["幾分鐘",""],"この":["這個",""],
@@ -503,7 +504,7 @@
     mk(1, "旅遊：點餐", "餐廳店員", [
       ["O","어서 오세요. 몇 분이세요?","歡迎光臨。幾位？","Eoseo oseyo. Myeot buniseyo?"],
       ["Y","한 명이에요.","一位。","Han myeong-ieyo."],
-      ["O","이쪽으로 앉으세요.","請坐這邊。","Ijjogeuro anjeuseyo."],
+      ["O","이쪽에 앉으세요.","請坐這邊。","Ijjoge anjeuseyo."],
       ["Y","여기요, 메뉴판 주세요.","不好意思，請給我菜單。","Yeogiyo, menyupan juseyo.",1],
       ["O","뭐 드릴까요?","要點什麼？","Mwo deurilkkayo?"],
       ["Y","비빔밥 하나 주세요.","請給我一份拌飯。","Bibimbap hana juseyo.",1]],
@@ -564,7 +565,7 @@
       ["O","지갑이 무슨 색이에요?","錢包什麼顏色？","Jigabi museun saegieyo?"],
       ["Y","검은색이고 안에 카드가 들어 있어요.","黑色的，裡面有卡。","Geomeunsaegigo ane kadeuga deureo isseoyo."],
       ["O","찾으면 연락드릴게요.","找到的話會聯絡您。","Chajeumyeon yeollakdeurilgeyo."]],
-      [["분실 신고를 하고 싶어요.","我想報遺失。","Bunsil singoreul hago sipeoyo."],["연락처는 이 호텔이에요.","聯絡地址是這間飯店。","Yeollakcheoneun i hotel-ieyo.",1]]),
+      [["분실 신고를 하고 싶어요.","我想報遺失。","Bunsil singoreul hago sipeoyo."],["연락처는 이 호텔이에요.","可以聯絡我的地方是這間飯店。","Yeollakcheoneun i hotel-ieyo.",1]]),
     mk(2, "工作：介紹你的工作", "韓國同業", [
       ["O","무슨 일을 하세요?","您做什麼工作？","Museun ireul haseyo?"],
       ["Y","가정집 가스 계량기를 검침하고 사용량을 기록해요.","我到各戶抄瓦斯錶，記錄用量。","Gajeongjip gaseu gyeryanggireul geomchimhago sayongnyangeul girokhaeyo.",1],

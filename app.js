@@ -14,12 +14,13 @@ const isObj = o => !!o && typeof o === "object" && !Array.isArray(o);
 // 讀進來的資料（localStorage 或使用者貼上的備份）一律驗證，避免壞資料讓畫面掛掉或塞入 HTML
 function sanitize(d) {
   d = isObj(d) ? d : {};
-  const out = { lang: "id", lv: 1, speed: "mid", goal: 20, days: {}, passed: {}, review: {} };
+  const out = { lang: "id", lv: 1, speed: "mid", goal: 20, days: {}, passed: {}, review: {}, bk: "" };
   if (typeof d.lang === "string" && Object.prototype.hasOwnProperty.call(L, d.lang)) out.lang = d.lang;
   if (typeof d.speed === "string" && Object.prototype.hasOwnProperty.call(RATES, d.speed)) out.speed = d.speed;
   if (GOALS.includes(Number(d.goal))) out.goal = Number(d.goal);
   if ([1, 2, 3].includes(Number(d.lv))) out.lv = Number(d.lv);
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (typeof d.bk === "string" && dateRe.test(d.bk)) out.bk = d.bk;
   if (isObj(d.days)) for (const k of Object.keys(d.days)) { const n = Number(d.days[k]); if (dateRe.test(k) && n >= 0 && n < 1e6) out.days[k] = Math.floor(n); }
   if (isObj(d.passed)) for (const k of Object.keys(d.passed)) if (k.includes("|") && d.passed[k]) out.passed[k] = 1;
   if (isObj(d.review)) for (const k of Object.keys(d.review)) {
@@ -35,6 +36,8 @@ function load() {
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast("無法儲存進度（瀏覽器限制）"); } }
 load();
+// 請 Safari 把這個網站的資料標成「保存」，降低一週沒開就被清掉的機會（Safari 不一定同意）
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
 
 const pad = n => String(n).padStart(2, "0");
 const dstr = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
@@ -76,7 +79,10 @@ function numWords(lang, n) {
 }
 // digits=true：多位數改成一個一個數字念（抄表度數常這樣念，iOS 會把「satu dua tiga empat」寫成 1234）
 function heardWords(lang, s, digits) {
-  const ws = norm(String(s).replace(/(\d)[.,](?=\d{3}(?!\d))/g, "$1")).split(" ").filter(Boolean);
+  // 貨幣與時間：Rp50.000 → 50000、100.000đ → 100000 đồng、7h30 → 7 giờ 30
+  s = String(s).replace(/\brp\.?\s*/gi, "");
+  if (lang === "vi") s = s.replace(/(\d)\s*(?:đ|vnđ|vnd)(?![\p{L}])/giu, "$1 đồng").replace(/(\d+)\s*h\s*(\d*)(?![\p{L}])/giu, (m, a, b) => a + " giờ" + (b ? " " + b : "")).replace(/(\d+):(\d{2})/g, (m, a, b) => a + " giờ" + (b === "00" ? "" : " " + b));
+  const ws = norm(s.replace(/(\d)[.,](?=\d{3}(?!\d))/g, "$1")).split(" ").filter(Boolean);
   const al = L[lang].alias || {};
   return ws.flatMap(w => al[w] ? al[w].split(" ") : [w]).flatMap(w => !/^\d+$/.test(w) ? [w] : digits && w.length > 1 ? [...w].map(c => numWords(lang, c)) : numWords(lang, w).split(" "));
 }
@@ -98,36 +104,76 @@ function tokenizeC(lang, text) {
   const out = [];
   if (lang === "ko") { // 韓語有空格：一個語節一個字卡
     for (const raw of text.split(/\s+/)) { const w = raw.replace(/[^\p{L}\p{N}]+/gu, ""); if (w) out.push({ w, k: w, m: has(w) ? lex[w][0] : "", h: "" }); }
-    return out;
+    return mergeSingles(out, " ");
   }
   // 日語沒有空格：依詞庫從左到右取最長的詞，詞庫沒有的字併成一塊
   // 全是假名的詞只在「詞的開頭」比對（句首、標點後、上一個詞剛結束），避免從「いかが」裡切出「はい」
+  // 感嘆詞（はい、いいえ…）只在句首或標點後才算，避免「これはいくら」切出「はい」
   const keys = Object.keys(lex), maxL = keys.reduce((a, k) => Math.max(a, k.length), 1);
   const kanaOnly = k => /^[\u3040-\u309f\u30a0-\u30ffー]+$/.test(k);
-  const chars = [...text]; let i = 0, run = "";
+  const chars = [...text]; let i = 0, run = "", atStart = true;
   const isW = c => /[\p{L}\p{N}]/u.test(c);
   const flush = () => { if (run) { out.push({ w: run, k: run, m: "", h: "" }); run = ""; } };
   while (i < chars.length) {
-    if (!isW(chars[i])) { flush(); i++; continue; }
+    if (!isW(chars[i])) { flush(); i++; atStart = true; continue; }
     let hit = 0;
     for (let n = Math.min(maxL, chars.length - i); n >= 1; n--) {
       const seg = chars.slice(i, i + n); if (!seg.every(isW)) continue;
-      const k = seg.join(""); if (!has(k) || (run && kanaOnly(k))) continue;
-      flush(); out.push({ w: k, k, m: lex[k][0], h: "" }); i += n; hit = 1; break;
+      const k = seg.join(""); if (!has(k) || (run && kanaOnly(k) && !JA_PART.has(run))) continue;
+      if (JA_INTERJ.has(k) && (!atStart || (i + n < chars.length && isW(chars[i + n])))) continue;
+      flush(); out.push({ w: k, k, m: lex[k][0], h: "" }); i += n; hit = 1; atStart = false; break;
     }
-    if (!hit) { run += chars[i]; i++; }
+    if (!hit) { run += chars[i]; i++; atStart = false; }
   }
   flush();
+  return mergeSingles(out, "");
+}
+const JA_PART = new Set(["は", "を", "が", "に", "で", "へ", "と", "も", "の", "や"]); // 前一塊只剩一個助詞時，後面的假名詞照常切
+const JA_INTERJ = new Set(["はい", "いいえ", "ええ", "うん", "ああ", "いや"]);
+// 一個字的字卡（助詞「は」「を」、韓語「오」「팔」）辨識幾乎不會對：併到前一張（第一張就併到下一張）
+function mergeSingles(toks, sep) {
+  const out = [];
+  for (const t of toks) {
+    if ([...t.w].length === 1 && out.length) { const p = out[out.length - 1]; p.w += sep + t.w; p.k += sep + t.k; if (!p.m) p.m = t.m; continue; }
+    out.push(Object.assign({}, t));
+  }
+  if (out.length > 1 && [...out[0].w].length === 1) { const a = out.shift(); out[0].w = a.w + sep + out[0].w; out[0].k = a.k + sep + out[0].k; out[0].m = a.m && out[0].m ? a.m + "＋" + out[0].m : a.m || out[0].m; }
   return out;
 }
+/* 日韓數字：iOS 會寫成阿拉伯數字（1500円、15,000원），轉成漢字數字／漢字音再比 */
+function jaNum(n) {
+  if (n === 0) return "〇";
+  const D = "〇一二三四五六七八九", U = [[100000000, "億"], [10000, "万"]];
+  const small = x => { let s = ""; for (const [v, c] of [[1000, "千"], [100, "百"], [10, "十"]]) { const d = Math.floor(x / v); if (d) s += (d > 1 ? D[d] : "") + c; x %= v; } return s + (x ? D[x] : ""); };
+  let s = ""; for (const [v, c] of U) { const d = Math.floor(n / v); if (d) s += small(d) + c; n %= v; } return s + small(n);
+}
+function koNum(n) {
+  if (n === 0) return "영";
+  const D = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+  const small = x => { let s = ""; for (const [v, c] of [[1000, "천"], [100, "백"], [10, "십"]]) { const d = Math.floor(x / v); if (d) s += (d > 1 ? D[d] : "") + c; x %= v; } return s + D[x]; };
+  let s = ""; for (const [v, c] of [[100000000, "억"], [10000, "만"]]) { const d = Math.floor(n / v); if (d) s += (d > 1 || c === "억" ? small(d) : "") + c; n %= v; } return s + small(n);
+}
+// 日語：辨識常把假名寫成漢字（或反過來），兩邊都轉成同一種寫法再比；名字也統一
+const JA_SAME = [["美味しい","おいしい"],["下さい","ください"],["分かり","わかり"],["分かる","わかる"],["分から","わから"],["分かっ","わかっ"],["分かれ","わかれ"],["掛か","かか"],["初めまして","はじめまして"],["始めまして","はじめまして"],["御飯","ごはん"],["ご飯","ごはん"],
+  ["良い","いい"],["宜しく","よろしく"],["有難う","ありがとう"],["御願い","おねがい"],["お願い","おねがい"],["頂き","いただき"],["頂い","いただい"],["致し","いたし"],["出来","でき"],
+  ["綺麗","きれい"],["一寸","ちょっと"],["沢山","たくさん"],["本当","ほんとう"],["是非","ぜひ"],["色々","いろいろ"],["皆さん","みなさん"],["御免","ごめん"],["素敵","すてき"],
+  ["凄い","すごい"],["大丈夫","だいじょうぶ"],["何時","なんじ"],["何処","どこ"],["其れ","それ"],["此れ","これ"],["有り","あり"],["在り","あり"],["無い","ない"],["居ます","います"],
+  ["george","じょーじ"],["ジョージ","じょーじ"],["劉","りゅう"],["龍","りゅう"],["竜","りゅう"],["田中","たなか"]];
+const KO_SAME = [["george","조지"],["예요","에요"]];
+function sameC(lang, s) {
+  s = String(s).normalize("NFKC").replace(/(\d)[,，](?=\d{3})/g, "$1").toLowerCase();
+  s = s.replace(/\d+/g, d => { const n = Number(d); return n > 99999999 ? d : lang === "ja" ? jaNum(n) : lang === "ko" ? koNum(n) : d; });
+  for (const [a, b] of lang === "ja" ? JA_SAME : lang === "ko" ? KO_SAME : []) s = s.split(a.toLowerCase()).join(b);
+  if (lang === "ja") s = kata2hira(s).split("ジョージ").join("じょーじ");
+  return normC(s);
+}
 function scoreC(lang, target, heard) {
-  // 日語：iOS 常把「三」寫成「3」，一位數字一律轉成漢字再比
-  // 韓語：「예요／에요」辨識常互換，統一成「에요」
-  const jd = x => lang === "ja" ? x.replace(/[0-9]/g, d => "〇一二三四五六七八九"[d]) : lang === "ko" ? x.replace(/예요/g, "에요") : x;
-  const T = [...jd(normC(target))], ok = lcsMark(T, [...jd(normC(heard))]);
+  // 目標句逐張字卡轉寫再接起來，字卡邊界才對得上
+  const toks = tokenizeC(lang, target), parts = toks.map(t => [...sameC(lang, t.w)]);
+  const T = parts.flat(), ok = lcsMark(T, [...sameC(lang, heard)]);
   const pct = T.length ? Math.round(ok.filter(Boolean).length / T.length * 100) : 0;
   // 字卡層級標示：一塊裡一半以上的字有聽到就算綠
-  let p = 0; const words = tokenizeC(lang, target).map(t => { const n = [...jd(normC(t.w))].length, got = ok.slice(p, p + n).filter(Boolean).length; p += n; return { w: t.w, ok: n ? got / n >= 0.5 : true }; });
+  let p = 0; const words = toks.map((t, ti) => { const n = parts[ti].length, got = ok.slice(p, p + n).filter(Boolean).length; p += n; return { w: t.w, ok: n ? got / n >= 0.5 : true }; });
   return { pct, pass: pct >= 75, words };
 }
 // 依詞庫斷詞（最長 3 音節）
@@ -153,6 +199,14 @@ function tokenize(lang, text) {
 const hintOf = (lang, text) => { if (L[lang].cjk) { const x = findItem(lang, text); return x && x.p ? x.p : ""; } return tokenize(lang, text).map(t => t.h || t.w).join("・"); };
 // 評分：逐字比對，回傳每字對錯
 function score(lang, target, heard) {
+  const base = score1(lang, target, heard);
+  // 句子可以帶 alt（辨識常見的其他寫法，例如名字）：任一個寫法分數較高就用它，字卡標示跟著過關
+  const x = findItem(lang, target), alts = (x && x.alt) || [];
+  let best = base;
+  for (const a of alts) { const r = score1(lang, a, heard); if (r.pct > best.pct) best = { pct: r.pct, pass: r.pass, words: base.words.map(w => ({ w: w.w, ok: r.pass || w.ok })) }; }
+  return best;
+}
+function score1(lang, target, heard) {
   if (L[lang].cjk) return scoreC(lang, target, heard);
   const al = L[lang].alias || {}; // 目標句也套用同義寫法（例如 iya → ya），不然原文自己唸都對不上
   const want = norm(target).split(" ").filter(Boolean).flatMap(w => al[w] ? al[w].split(" ") : [w]);
@@ -180,42 +234,53 @@ function voiceFor(code) {
 }
 // iOS：speechSynthesis 第一次 speak() 必須在使用者點擊裡。對話裡「你先說」的單元，第一句示範音是在 setTimeout 裡播的，
 // 所以第一次點畫面時先播一個無聲的音解鎖。
+// 只在 click 解鎖：touchend 若是滑動畫面，iOS 不算使用者手勢，解鎖會失敗卻被當成已解鎖
 let ttsUnlocked = false;
 function unlockTTS() {
   if (ttsUnlocked || !synth) return; ttsUnlocked = true;
   try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; synth.speak(u); } catch (e) {}
 }
-document.addEventListener("touchend", unlockTTS, true);
 document.addEventListener("click", unlockTTS, true);
-let curU = null, warnedVoice = {};
+let curU = null, warnedVoice = {}, speakGen = 0;
 function speak(text, opt = {}) {
   return new Promise(res => {
     if (!synth) { toast("這支手機不能播示範音"); return res(); }
+    const wasRec = !!cur;
     stopRec(true); // 錄音中播示範音會被麥克風收進去，先停掉錄音並丟棄結果
+    const busy = synth.speaking || synth.pending;
     if (!opt.queue) synth.cancel();
     try { if (synth.paused) synth.resume(); } catch (e) {}
-    const u = new SpeechSynthesisUtterance(text);
-    const code = L[opt.lang || S.lang].code;
-    u.lang = code; u.rate = opt.rate || RATES[S.speed] || RATES.mid;
-    const v = voiceFor(code); if (v) u.voice = v;
-    else if (voices.length && !warnedVoice[code]) { warnedVoice[code] = 1; toast("找不到" + L[opt.lang || S.lang].name + "語音：到 iPhone 設定 → 輔助使用 → 朗讀內容 → 聲音 下載"); }
-    let done = false; const fin = () => { if (!done) { done = true; lastEnd = Date.now(); if (curU === u) curU = null; res(); } };
-    u.onend = fin; u.onerror = fin;
-    curU = u; // 保留參照，避免 utterance 被回收後 onend 不觸發
-    setTimeout(fin, 1500 + text.length * 220 / u.rate);
-    try { synth.speak(u); } catch (e) { fin(); }
+    // iOS：剛關麥克風時音訊還在「錄音模式」，示範音可能沒聲音或變小；剛 cancel 時緊接著 speak 也可能被吞掉
+    const wait = Math.max(wasRec || Date.now() - lastRecEnd < 500 ? 500 - (Date.now() - lastRecEnd) : 0, busy && !opt.queue ? 80 : 0, 0);
+    const g = ++speakGen;
+    const go = () => {
+      if (g !== speakGen && !opt.queue) return res(); // 等待中又按了別的示範音：這一句不播
+      const u = new SpeechSynthesisUtterance(text);
+      const code = L[opt.lang || S.lang].code;
+      u.lang = code; u.rate = opt.rate || RATES[S.speed] || RATES.mid;
+      const v = voiceFor(code); if (v) u.voice = v;
+      else if (voices.length && !warnedVoice[code]) { warnedVoice[code] = 1; toast("找不到" + L[opt.lang || S.lang].name + "語音：到 iPhone 設定 → 輔助使用 → 朗讀內容 → 聲音 下載", 6000); }
+      let done = false; const fin = () => { if (!done) { done = true; lastEnd = Date.now(); if (curU === u) curU = null; res(); } };
+      u.onend = fin; u.onerror = fin;
+      curU = u; // 保留參照，避免 utterance 被回收後 onend 不觸發
+      setTimeout(fin, 1500 + text.length * 220 / u.rate);
+      try { synth.speak(u); } catch (e) { fin(); }
+    };
+    if (wait > 20) setTimeout(go, wait); else go();
   });
 }
 // 「播放整段」用的代號：換畫面、再按一次、點單句、開始錄音都會讓舊的播放迴圈停下
 let playGen = 0;
-const stopPlay = () => { playGen++; };
+const stopPlay = () => { playGen++; speakGen++; }; // 也讓「等待中、還沒開始播」的示範音取消
 
-let cur = null, silT = 0, maxT = 0, lastEnd = 0; // cur：目前這一次錄音；lastEnd：上次錄音或示範音結束的時間
+let cur = null, silT = 0, maxT = 0, lastEnd = 0, lastRecEnd = 0; // cur：目前這一次錄音；lastEnd：上次錄音或示範音結束的時間；lastRecEnd：上次錄音結束
 // discard=true：丟棄這次結果（換畫面、換目標、播示範音時），並馬上釋放，讓下一次錄音可以開始
-function stopRec(discard) {
+function stopRec(discard, auto) {
   clearTimeout(silT); clearTimeout(maxT);
   const c = cur; if (!c) return;
+  if (!auto) c.userStop = true; // 使用者按停或換畫面：不自動重試（靜音／時限自動停不算）
   if (discard) { c.discard = true; try { c.r.abort(); } catch (e) {} c.finish(); return; }
+  if (!c.started) { c.finish(); return; } // 還在等麥克風釋放就按停：直接結束，不要再開麥克風
   try { c.r.stop(); } catch (e) {}
   // iOS 有時 stop() 之後 onend 不來，1 秒後強制結束，不然 rec 永遠卡住、按鈕再也錄不了
   clearTimeout(c.forceT); c.forceT = setTimeout(() => { try { c.r.abort(); } catch (e) {} c.finish(); }, 1000);
@@ -228,46 +293,68 @@ function listen(ui, retried) {
       stopRec(true); // 別的畫面/卡片殘留的錄音：丟棄
     }
     if (!SR) { ui.status.textContent = "這個瀏覽器不支援語音辨識，請用 iPhone Safari 開"; return res(""); }
-    if (synth) synth.cancel();
+    // 示範音還在播：cancel 之後一樣要等麥克風／喇叭釋放（onend 是非同步的，lastEnd 還沒更新）
+    if (synth) { if (synth.speaking || synth.pending) lastEnd = Date.now(); speakGen++; synth.cancel(); }
     stopPlay();
     let r;
     try { r = new SR(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; return res(""); }
-    const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false };
+    const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false, started: false, userStop: false, err: "" };
     cur = c;
     r.lang = L[S.lang].code; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
     let fin = "", last = "";
     ui.btn.textContent = "■ 唸完按我停"; ui.btn.classList.add("rec-on");
     ui.heard.textContent = ""; ui.status.textContent = "啟動麥克風…";
     c.finish = () => {
-      if (c.done) return; c.done = true; lastEnd = Date.now();
+      if (c.done) return; c.done = true; lastEnd = Date.now(); if (c.started) lastRecEnd = lastEnd;
       clearTimeout(c.forceT);
       if (cur === c) { cur = null; clearTimeout(silT); clearTimeout(maxT); }
       ui.btn.textContent = "● 按我開始唸"; ui.btn.classList.remove("rec-on");
       if (c.discard) { ui.status.textContent = ""; return res(null); }
       const got = (fin || last).trim();
-      // iOS 剛結束上一次錄音／示範音時，新的麥克風會無聲結束：什麼都沒聽到又很快結束，自動重試一次
-      if (!got && !retried && !c.heardAny && Date.now() - c.t0 < 2500 && !/錯誤|拒絕/.test(ui.status.textContent)) { ui.status.textContent = "重新啟動麥克風…"; return setTimeout(() => listen(ui, true).then(res), 700); }
-      if (!got && !/錯誤|拒絕/.test(ui.status.textContent)) ui.status.textContent = "沒聽到聲音，再試一次";
+      const hardErr = c.err && c.err !== "no-speech" && c.err !== "audio-capture";
+      // iOS 剛結束上一次錄音／示範音時，新的麥克風會無聲結束（或回 audio-capture 麥克風被占用）：自動重試一次
+      const silentFail = !c.heardAny && Date.now() - c.t0 < 2500;
+      if (!got && !retried && !c.userStop && !hardErr && (silentFail || c.err === "audio-capture")) {
+        ui.status.textContent = "重新啟動麥克風…";
+        return setTimeout(() => {
+          // 重試空檔裡換了畫面／換了句子／又按了別的錄音：不要在舊按鈕上開麥克風
+          if (!ui.btn.isConnected || cur || (synth && (synth.speaking || synth.pending))) return res(null);
+          listen(ui, true).then(res);
+        }, 700);
+      }
+      if (!got && !c.err) ui.status.textContent = c.userStop && !c.started ? "" : "沒聽到聲音，再試一次";
       else if (got) ui.status.textContent = "";
       res(got);
     };
+    const pauseMs = ui.pause || 1500;
     r.onstart = () => { if (!c.done) ui.status.textContent = "請唸"; };
     r.onspeechstart = () => { c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
     r.onresult = e => {
       if (c.done) return;
       let t = ""; for (let j = 0; j < e.results.length; j++) { const x = e.results[j]; t += x[0].transcript; if (x.isFinal) fin = t; }
       c.heardAny = true; last = t; ui.heard.textContent = t; ui.status.textContent = "辨識中";
-      clearTimeout(silT); silT = setTimeout(() => { if (cur === c) stopRec(false); }, 1500);
+      clearTimeout(silT); silT = setTimeout(() => { if (cur === c) stopRec(false, true); }, pauseMs);
+    };
+    const ERR = {
+      "not-allowed": "麥克風被拒絕：到 iPhone 設定 → Safari → 麥克風 改成允許",
+      "service-not-allowed": "語音辨識沒開：到 iPhone 設定 → 一般 → 鍵盤，打開「啟用聽寫」；也確認 設定 → Safari → 麥克風 是允許",
+      "network": "語音辨識需要網路，請確認有連線再試",
+      "audio-capture": "麥克風被占用（可能還在播音或通話中）",
+      "language-not-supported": "這支手機不支援這個語言的辨識",
+      "no-speech": "沒聽到聲音"
     };
     r.onerror = e => {
       if (c.done || e.error === "aborted") return;
-      ui.status.textContent = e.error === "not-allowed" || e.error === "service-not-allowed" ? "麥克風被拒絕：到 iPhone 設定 → Safari → 麥克風 改成允許" : e.error === "no-speech" ? "沒聽到聲音" : "辨識錯誤：" + e.error;
+      c.err = e.error || "unknown";
+      ui.status.textContent = ERR[c.err] || "辨識錯誤：" + c.err;
     };
     r.onend = () => c.finish();
-    maxT = setTimeout(() => { if (cur === c) stopRec(false); }, 8000);
+    // 時限依句子長度：最短 8 秒、最長 20 秒
+    maxT = setTimeout(() => { if (cur === c) stopRec(false, true); }, Math.min(20000, Math.max(8000, ui.maxMs || 8000)));
     const begin = () => {
       if (c.done) return;
-      try { r.start(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
+      if (c.userStop) { c.finish(); return; }
+      try { r.start(); c.started = true; } catch (err) { c.err = "start"; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
     };
     // 距離上次錄音／示範音結束不到 0.6 秒就先等一下，iOS 的麥克風還沒釋放
     const wait = Math.max(0, 600 - (Date.now() - lastEnd));
@@ -275,6 +362,11 @@ function listen(ui, retried) {
   });
 }
 const recording = () => !!cur;
+// 依句子長度決定錄音時限與停頓判定：長句、日韓給多一點時間，初學者唸不完不會被切掉
+function recLimits(lang, text) {
+  const cjk = !!L[lang].cjk, units = cjk ? [...normC(text)].length / 2.5 : norm(text).split(" ").filter(Boolean).length;
+  return { maxMs: 5000 + units * 700, pause: cjk || units > 8 ? 2500 : 1500 };
+}
 
 /* ---------- 複習與進度 ---------- */
 const keyOf = (lang, t) => lang + "|" + t;
@@ -342,7 +434,7 @@ function practiceCard(host, lang, item, opts = {}) {
   q("pc-p").addEventListener("click", () => speak(target, { lang }));
   q("pc-r").addEventListener("click", async () => {
     const ti = cur_i, tgt = target, my = view; // 開始錄音時就固定目標
-    const got = await listen({ btn: q("pc-r"), heard: q("pc-heard"), status: q("pc-s") });
+    const got = await listen(Object.assign({ btn: q("pc-r"), heard: q("pc-heard"), status: q("pc-s") }, recLimits(lang, tgt)));
     if (!got || view !== my || !host.isConnected || ti !== cur_i) return; // 已離開畫面或換了目標：不評分不記錄
     const r = score(lang, tgt, got);
     q("pc-m").innerHTML = r.words.map(w => `<span class="${w.ok ? "w-ok" : "w-bad"}">${esc(w.w)}</span>`).join(" ");
@@ -377,7 +469,7 @@ window.addEventListener("popstate", e => { const v = e.state && e.state.v; go(v 
 function pause() { stopRec(true); stopPlay(); if (synth) synth.cancel(); }
 document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
 window.addEventListener("pagehide", pause);
-function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("show"), 1800); }
+function toast(t, ms) { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("show"), ms || Math.max(1800, String(t).length * 120)); }
 function copyFallback(text) {
   // iOS：textarea.select() 選不到字，要 setSelectionRange；字級 16px、固定定位，避免縮放與畫面跳動
   const ta = document.createElement("textarea"); ta.value = text; ta.setAttribute("readonly", "");
@@ -389,9 +481,9 @@ function copyFallback(text) {
 async function copy(text, okMsg) {
   // 先用 clipboard API；失敗再退回 execCommand，並檢查回傳值（execCommand 失敗通常只回 false、不丟錯）
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    try { await navigator.clipboard.writeText(text); toast(okMsg); return; } catch (e) {}
+    try { await navigator.clipboard.writeText(text); toast(okMsg); return true; } catch (e) {}
   }
-  toast(copyFallback(text) ? okMsg : "複製失敗，請手動選取");
+  const ok = copyFallback(text); toast(ok ? okMsg : "複製失敗，請手動選取"); return ok;
 }
 
 function render() {
@@ -400,6 +492,9 @@ function render() {
   if (view.name === "home") {
     const c = countToday(), pct = Math.min(100, Math.round(c / S.goal * 100));
     const due = dueList(lang).length;
+    const hasProg = Object.keys(S.passed).length > 0;
+    const bkAge = S.bk ? Math.round((new Date(today() + "T12:00") - new Date(S.bk + "T12:00")) / 864e5) : -1;
+    const bkWarn = hasProg && (bkAge < 0 || bkAge >= 7);
     app.innerHTML = `
       <h1>口說練習</h1><div class="sub">${esc(D.sub || "")}．聽 → 唸 → 對話</div>
       <div class="seg" id="lang">${Object.keys(L).map(k => `<button data-k="${esc(k)}" class="${k === lang ? "on" : ""}">${esc(L[k].name)}</button>`).join("")}</div>
@@ -409,6 +504,7 @@ function render() {
         <div class="bar"><i style="width:${pct}%"></i></div>
         <div class="sub" style="margin-top:8px">${c >= S.goal ? "今天目標達成 ✓" : "還差 " + esc(S.goal - c) + " 次"}．連續 ${streak()} 天</div>
       </div>
+      ${bkWarn ? `<button class="card" id="bk-warn" style="display:block;width:100%;text-align:left;border:1px solid var(--line);font:inherit;color:inherit">⚠ ${bkAge < 0 ? "還沒備份過進度" : "上次備份是 " + bkAge + " 天前"}。Safari 可能清掉一陣子沒開的網站資料，點這裡到下方複製備份。</button>` : ""}
       <div class="row" style="margin-bottom:12px">
         <button class="btn" id="go-review">複習 ${due} 句</button>
         <button class="btn ghost" id="go-quick">現場速查</button>
@@ -426,7 +522,7 @@ function render() {
         <div class="sub">每日目標（唸對次數）</div>
         <div class="seg" id="goal">${GOALS.map(n => `<button data-k="${n}" class="${S.goal === n ? "on" : ""}">${n}</button>`).join("")}</div>
         <details><summary>備份 / 還原進度</summary>
-          <div class="sub">進度只存在這支手機的 Safari。清除瀏覽器資料就會不見，建議偶爾備份。</div>
+          <div class="sub">進度只存在這支手機的 Safari。清除瀏覽器資料、或很久沒開這個網站，進度都可能不見，建議每週備份一次（貼到備忘錄）。${S.bk ? "上次備份：" + esc(S.bk) : "還沒備份過"}</div>
           <div class="row"><button class="btn ghost" id="bk-copy">複製備份</button></div>
           <textarea id="bk-text" placeholder="要還原時，把備份文字貼在這裡"></textarea>
           <div class="row"><button class="btn ghost" id="bk-load">還原</button></div>
@@ -441,7 +537,8 @@ function render() {
     $("go-review").onclick = () => go({ name: "review", i: 0, list: dueList(lang) });
     $("go-quick").onclick = () => go({ name: "quick" });
     if (D.tones && S.lv === 1) $("go-tones").onclick = () => go({ name: "tones" });
-    $("bk-copy").onclick = () => copy(JSON.stringify(S), "已複製備份文字");
+    $("bk-copy").onclick = async () => { const prev = S.bk; S.bk = today(); if (!(await copy(JSON.stringify(S), "已複製備份文字，貼到備忘錄保存"))) { S.bk = prev; return; } save(); render(); const dt = app.querySelector("details"); if (dt) dt.open = true; };
+    if (bkWarn) $("bk-warn").onclick = () => { const dt = app.querySelector("details"); dt.open = true; dt.scrollIntoView({ behavior: "smooth", block: "center" }); };
     $("bk-load").onclick = () => {
       try { const d = JSON.parse($("bk-text").value); if (!isObj(d) || !isObj(d.days)) throw 0; S = sanitize(d); save(); toast("已還原"); render(); }
       catch (e) { toast("備份文字格式不對"); }
@@ -485,7 +582,9 @@ function render() {
       const items = practiceItems(lang, view.u); const i = view.i || 0;
       body.innerHTML = `<div class="card"><div class="sub">${view.step === "solo" ? "只看中文，自己說出來。" : "先點單字一個一個練，最後點「整句」。"}</div><div id="pc"></div>
         <div class="nav"><button class="pill" id="prev">‹ 上一句</button><span class="cnt">${i + 1} / ${items.length}</span><button class="pill" id="next">下一句 ›</button></div></div>`;
-      practiceCard($("pc"), lang, items[i], { hide: view.step === "solo", startWhole: view.step === "solo" });
+      // 中、高階句子長，預設直接練整句（字卡還是可以點）；整句過關後「下一句」變成主色
+      practiceCard($("pc"), lang, items[i], { hide: view.step === "solo", startWhole: view.step === "solo" || lvOf(u) >= 2,
+        onPass: () => { const n = $("next"); if (n && !n.disabled) { n.classList.add("hot"); n.textContent = "下一句 ›（過關了）"; } else toast("這個單元練完了 ✓"); } });
       $("prev").disabled = i === 0; $("next").disabled = i === items.length - 1;
       $("prev").onclick = () => go(Object.assign({}, view, { i: i - 1 }));
       $("next").onclick = () => go(Object.assign({}, view, { i: i + 1 }));
@@ -502,7 +601,7 @@ function render() {
     if (i >= list.length) { $("body").innerHTML = `<div class="card"><h2>複習完了 ✓</h2><div class="sub">共 ${list.length} 句。沒過的明天會再出現。</div></div>`; return; }
     $("body").innerHTML = `<div class="card"><div class="sub">整句唸對才算過；過關會延後到 3 天、7 天後再考。</div><div id="pc"></div>
       <div class="nav"><span class="cnt">${i + 1} / ${list.length}</span><button class="pill" id="next">下一句 ›</button></div></div>`;
-    practiceCard($("pc"), lang, { t: list[i], z: findZh(lang, list[i]) }, { fromReview: true, startWhole: true });
+    practiceCard($("pc"), lang, { t: list[i], z: findZh(lang, list[i]) }, { fromReview: true, startWhole: true, onPass: () => { $("next").classList.add("hot"); } });
     $("next").onclick = () => go(Object.assign({}, view, { i: i + 1 }));
     return;
   }
@@ -578,7 +677,7 @@ function talk(body, lang, u) {
     turn.querySelector("#tk-s").onclick = () => { if (!locked) next(); };
     turn.querySelector("#tk-r").onclick = async () => {
       if (moved || locked) return;
-      const ui = { btn: turn.querySelector("#tk-r"), heard: turn.querySelector("#tk-heard"), status: turn.querySelector("#tk-st") };
+      const ui = Object.assign({ btn: turn.querySelector("#tk-r"), heard: turn.querySelector("#tk-heard"), status: turn.querySelector("#tk-st") }, recLimits(lang, l.t));
       const got = await listen(ui); if (!got || moved || locked || view !== my || g !== run) return;
       const r = score(lang, l.t, got);
       turn.querySelector("#tk-m").innerHTML = r.words.map(w => `<span class="${w.ok ? "w-ok" : "w-bad"}">${esc(w.w)}</span>`).join(" ");
