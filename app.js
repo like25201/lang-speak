@@ -541,7 +541,7 @@ function render() {
           <div class="row"><button class="btn ghost" id="bk-load">還原</button></div>
         </details>
       </div>
-      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a></div>`;
+      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a>．版本 11/30c</div>`;
     $("lang").onclick = e => { const b = e.target.closest("button"); if (!b || !L[b.dataset.k]) return; S.lang = b.dataset.k; save(); render(); };
     $("lv").onclick = e => { const b = e.target.closest("button"); if (!b || !LV[b.dataset.k]) return; S.lv = +b.dataset.k; save(); render(); };
     $("speed").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.speed = b.dataset.k; save(); render(); };
