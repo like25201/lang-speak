@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const L = window.LANGS;
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-window.addEventListener("error", e => { const b = $("err"); b.style.display = "block"; b.textContent = "頁面錯誤（請截圖給 Claude）：" + (e.message || e) + " @" + (e.lineno || ""); });
+window.addEventListener("error", e => { try { dlog("頁面錯誤", e.message, "@" + e.lineno); } catch (x) {} const b = $("err"); b.style.display = "block"; b.textContent = "頁面錯誤（請截圖給 Claude）：" + (e.message || e) + " @" + (e.lineno || ""); });
 
 /* ---------- 儲存 ---------- */
 const KEY = "langspeak.v1";
@@ -42,6 +42,20 @@ try { if (navigator.storage && navigator.storage.persist) navigator.storage.pers
 const pad = n => String(n).padStart(2, "0");
 const dstr = d => d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 const today = () => dstr(new Date());
+
+/* ---------- 診斷紀錄：錄音／示範音／辨識／評分的事件，存在手機上，設定裡可複製給 Claude ---------- */
+const VER = "11/30e", LOGK = "langspeak.log", LOG_MAX = 600;
+let LOG = []; try { LOG = JSON.parse(localStorage.getItem(LOGK) || "[]"); } catch (e) { LOG = []; } if (!Array.isArray(LOG)) LOG = [];
+let logT = 0;
+function dlog(...a) {
+  const d = new Date();
+  LOG.push(pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()) + "." + String(d.getMilliseconds()).padStart(3, "0") + " " + a.filter(x => x !== "" && x != null).join(" "));
+  if (LOG.length > LOG_MAX) LOG.splice(0, LOG.length - LOG_MAX);
+  clearTimeout(logT); logT = setTimeout(() => { try { localStorage.setItem(LOGK, JSON.stringify(LOG)); } catch (e) {} }, 300);
+}
+const clip = (t, n = 40) => { t = String(t || ""); return t.length > n ? t.slice(0, n) + "…" : t; };
+dlog("── 開啟頁面", "版本", VER);
+
 const addDays = (s, n) => { const [y, m, d] = s.split("-").map(Number); return dstr(new Date(y, m - 1, d + n, 12)); }; // 用中午，避開夏令時間在午夜跳時
 
 function countToday() { return S.days[today()] || 0; }
@@ -253,18 +267,21 @@ function speak(text, opt = {}) {
     // iOS：剛關麥克風時音訊還在「錄音模式」，示範音可能沒聲音或變小；剛 cancel 時緊接著 speak 也可能被吞掉
     const wait = Math.max(wasRec || Date.now() - lastRecEnd < 500 ? 500 - (Date.now() - lastRecEnd) : 0, busy && !opt.queue ? 80 : 0, 0);
     const g = ++speakGen;
+    dlog("示範音要求", "等" + Math.round(wait) + "ms", wasRec ? "(打斷錄音)" : "", busy ? "(打斷示範音)" : "", "「" + clip(text) + "」");
     const go = () => {
-      if (g !== speakGen && !opt.queue) return res(); // 等待中又按了別的示範音：這一句不播
+      if (g !== speakGen && !opt.queue) { dlog("示範音取消（換畫面或又按了別的）"); return res(); }
       const u = new SpeechSynthesisUtterance(text);
       const code = L[opt.lang || S.lang].code;
       u.lang = code; u.rate = opt.rate || RATES[S.speed] || RATES.mid;
       const v = voiceFor(code); if (v) u.voice = v;
       else if (voices.length && !warnedVoice[code]) { warnedVoice[code] = 1; toast("找不到" + L[opt.lang || S.lang].name + "語音：到 iPhone 設定 → 輔助使用 → 朗讀內容 → 聲音 下載", 6000); }
-      let done = false; const fin = () => { if (!done) { done = true; lastEnd = Date.now(); if (curU === u) curU = null; res(); } };
-      u.onend = fin; u.onerror = fin;
+      const t1 = Date.now();
+      let done = false; const fin = how => { if (!done) { done = true; lastEnd = Date.now(); dlog("示範音結束", how, ((lastEnd - t1) / 1000).toFixed(1) + "s"); if (curU === u) curU = null; res(); } };
+      u.onstart = () => dlog("示範音開始播", v ? "語音 " + (v.name || v.lang) : "沒有對應語音");
+      u.onend = () => fin("end"); u.onerror = e => fin("error:" + ((e && e.error) || ""));
       curU = u; // 保留參照，避免 utterance 被回收後 onend 不觸發
-      setTimeout(fin, 1500 + text.length * 220 / u.rate);
-      try { synth.speak(u); } catch (e) { fin(); }
+      setTimeout(() => fin("逾時(沒收到 end)"), 1500 + text.length * 220 / u.rate);
+      try { synth.speak(u); } catch (e) { fin("speak 例外 " + e.message); }
     };
     if (wait > 20) setTimeout(go, wait); else go();
   });
@@ -278,6 +295,7 @@ let cur = null, silT = 0, maxT = 0, lastEnd = 0, lastRecEnd = 0; // cur：目前
 function stopRec(discard, auto) {
   clearTimeout(silT); clearTimeout(maxT);
   const c = cur; if (!c) return;
+  dlog("停止錄音", discard ? "丟棄結果" : "", auto ? "自動(停頓/時限)" : "使用者/換畫面", c.started ? "" : "(還沒開麥)");
   if (!auto) c.userStop = true; // 使用者按停或換畫面：不自動重試（靜音／時限自動停不算）
   if (discard) { c.discard = true; try { c.r.abort(); } catch (e) {} c.finish(); return; }
   if (!c.started) { c.finish(); return; } // 還在等麥克風釋放就按停：直接結束，不要再開麥克風
@@ -301,10 +319,10 @@ function listen(ui, retried) {
     try { r = new SR(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; return res(""); }
     const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false, started: false, userStop: false, err: "", ev: [] };
     // 診斷：記錄辨識事件與時間，失敗時顯示在畫面上，方便截圖回報
-    const ev = n => c.ev.push(n + " " + ((Date.now() - c.t0) / 1000).toFixed(1) + "s");
+    const ev = n => { const x = n + " " + ((Date.now() - c.t0) / 1000).toFixed(1) + "s"; c.ev.push(x); dlog("  辨識", x); };
     const diag = diagEl(ui); diag.textContent = "";
     cur = c;
-    r.lang = L[S.lang].code; r.interimResults = true; r.continuous = true; // iOS 單次模式唸到逗號停一下就結束；改成連續，由下面的停頓計時器自己停 r.maxAlternatives = 1;
+    r.lang = L[S.lang].code; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1; // iOS 單次模式唸到逗號停一下就結束；改成連續，由下面的停頓計時器自己停
     let fin = "", last = "";
     ui.btn.textContent = "■ 唸完按我停"; ui.btn.classList.add("rec-on");
     ui.heard.textContent = ""; ui.status.textContent = "啟動麥克風…";
@@ -315,17 +333,18 @@ function listen(ui, retried) {
       ui.btn.textContent = "● 按我開始唸"; ui.btn.classList.remove("rec-on");
       if (c.discard) { ui.status.textContent = ""; return res(null); }
       const got = (fin || last).trim();
+      dlog("錄音結束", got ? "聽到「" + clip(got, 60) + "」" : "沒有文字", c.err ? "錯誤 " + c.err : "", c.userStop ? "(使用者停)" : "", "共 " + ((Date.now() - c.t0) / 1000).toFixed(1) + "s");
       const hardErr = c.err && c.err !== "no-speech" && c.err !== "audio-capture";
       // iOS 剛結束上一次錄音／示範音時，新的麥克風會無聲結束（或回 audio-capture 麥克風被占用）：自動重試一次
       // 沒拿到任何文字、也不是使用者按停或硬錯誤：5 秒內結束的都自動重試一次（iOS 第二次錄音常一開就結束）
       const quickFail = Date.now() - c.t0 < 5000;
-      if (!got) { ev("end(無結果)"); diag.textContent = "診斷：" + (ui.prevEv ? ui.prevEv + " → 重試：" : "") + c.ev.join("・") + (c.err ? "（" + c.err + "）" : ""); }
+      if (!got) { ev("end(無結果)"); diag.textContent = "診斷：" + (ui.prevEv ? ui.prevEv + " → 重試：" : "") + c.ev.join("・") + (c.err ? "（" + c.err + "）" : "") + "｜完整紀錄在首頁 設定 → 診斷紀錄"; }
       if (!got && !retried && !c.userStop && !hardErr && (quickFail || c.noAudio || c.err === "audio-capture")) {
         ui.prevEv = c.ev.join("・");
-        ui.status.textContent = "重新啟動麥克風…";
+        ui.status.textContent = "重新啟動麥克風…"; dlog("自動重試");
         return setTimeout(() => {
           // 重試空檔裡換了畫面／換了句子／又按了別的錄音：不要在舊按鈕上開麥克風
-          if (!ui.btn.isConnected || cur || (synth && (synth.speaking || synth.pending))) return res(null);
+          if (!ui.btn.isConnected || cur || (synth && (synth.speaking || synth.pending))) { dlog("重試取消（換畫面或正在播音）"); return res(null); }
           listen(ui, true).then(r2 => { ui.prevEv = ""; res(r2); });
         }, 700);
       }
@@ -340,6 +359,7 @@ function listen(ui, retried) {
       // iOS 剛播完示範音時，麥克風開了卻收不到聲音：4 秒都沒聽到就重開一次（只在第一次）
       if (!retried) c.wdT = setTimeout(() => { if (!c.done && !c.heardAny && cur === c) { c.noAudio = true; ev("沒收到聲音，重開"); try { r.abort(); } catch (e) {} setTimeout(() => c.finish(), 300); } }, 4000);
     };
+    r.onsoundstart = () => ev("sound");
     r.onspeechstart = () => { ev("speech"); c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
     r.onresult = e => {
       if (c.done) return;
@@ -366,12 +386,13 @@ function listen(ui, retried) {
     const begin = () => {
       if (c.done) return;
       if (c.userStop) { c.finish(); return; }
-      try { r.start(); c.started = true; } catch (err) { c.err = "start"; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
+      try { r.start(); c.started = true; dlog("  r.start()"); } catch (err) { dlog("  r.start() 例外", err.message); c.err = "start"; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
     };
     // 距離上次錄音／示範音結束不到 0.6 秒就先等一下，iOS 的麥克風還沒釋放
     // 上一個結束的是錄音：iOS 麥克風釋放比較慢，多等到 1 秒
     // 剛打斷示範音或重試：等 1.2 秒，iOS 音訊從播放切回錄音比較慢
     const wait = Math.max(0, (cutTTS || retried ? 1200 : lastRecEnd && lastRecEnd >= lastEnd - 50 ? 1000 : 600) - (Date.now() - lastEnd));
+    dlog("錄音要求", L[S.lang].code, retried ? "(重試)" : "", "等" + Math.round(wait) + "ms", cutTTS ? "(打斷示範音)" : "", ui.tgt ? "目標「" + clip(ui.tgt) + "」" : "");
     if (wait > 50) setTimeout(begin, wait); else begin();
   });
 }
@@ -453,9 +474,10 @@ function practiceCard(host, lang, item, opts = {}) {
   q("pc-p").addEventListener("click", () => speak(target, { lang }));
   q("pc-r").addEventListener("click", async () => {
     const ti = cur_i, tgt = target, my = view; // 開始錄音時就固定目標
-    const got = await listen(Object.assign({ btn: q("pc-r"), heard: q("pc-heard"), status: q("pc-s") }, recLimits(lang, tgt)));
+    const got = await listen(Object.assign({ btn: q("pc-r"), heard: q("pc-heard"), status: q("pc-s"), tgt }, recLimits(lang, tgt)));
     if (!got || view !== my || !host.isConnected || ti !== cur_i) return; // 已離開畫面或換了目標：不評分不記錄
     const r = score(lang, tgt, got);
+    dlog("評分", r.pct + "%", r.pass ? "過關" : "沒過", "沒對到：" + (r.words.filter(w => !w.ok).map(w => w.w).join(" ") || "無"));
     q("pc-m").innerHTML = r.words.map(w => `<span class="${w.ok ? "w-ok" : "w-bad"}">${esc(w.w)}</span>`).join(" ");
     q("pc-v").className = "verdict " + (r.pass ? "ok" : "bad");
     q("pc-v").textContent = r.pass ? "過關 " + r.pct + "%" : "再試一次 " + r.pct + "%（紅字是沒聽到的字）";
@@ -480,13 +502,13 @@ function go(v, fromHistory) {
     const same = v.name === view.name && v.u === view.u;
     try { history[same ? "replaceState" : "pushState"]({ v }, ""); } catch (e) {}
   }
-  view = v; render(); window.scrollTo(0, 0);
+  view = v; dlog("畫面", v.name, v.lang || "", v.u != null ? "單元" + v.u : "", v.step || "", v.i != null ? "第" + (v.i + 1) + "句" : ""); render(); window.scrollTo(0, 0);
 }
 try { history.replaceState({ v: view }, ""); } catch (e) {}
 window.addEventListener("popstate", e => { const v = e.state && e.state.v; go(v && typeof v.name === "string" ? v : { name: "home" }, true); });
 // 切到背景／鎖螢幕：停錄音、停播放
 function pause() { stopRec(true); stopPlay(); if (synth) synth.cancel(); }
-document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+document.addEventListener("visibilitychange", () => { dlog(document.hidden ? "切到背景" : "回到前景"); if (document.hidden) pause(); });
 window.addEventListener("pagehide", pause);
 function toast(t, ms) { const el = $("toast"); el.textContent = t; el.classList.add("show"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("show"), ms || Math.max(1800, String(t).length * 120)); }
 function copyFallback(text) {
@@ -540,6 +562,10 @@ function render() {
         <div class="seg" id="speed">${[["slow","慢"],["mid","中"],["norm","正常"]].map(([k, n]) => `<button data-k="${k}" class="${S.speed === k ? "on" : ""}">${n}</button>`).join("")}</div>
         <div class="sub">每日目標（唸對次數）</div>
         <div class="seg" id="goal">${GOALS.map(n => `<button data-k="${n}" class="${S.goal === n ? "on" : ""}">${n}</button>`).join("")}</div>
+        <details id="log-box"><summary>診斷紀錄（${LOG.length} 筆）</summary>
+          <div class="sub">記錄錄音、示範音、辨識與評分的過程。遇到問題時按「複製」，貼給 Claude 就能查原因。只存在這支手機。</div>
+          <div class="row"><button class="btn ghost" id="log-copy">複製診斷紀錄</button><button class="pill" id="log-clear">清除</button></div>
+        </details>
         <details><summary>備份 / 還原進度</summary>
           <div class="sub">進度只存在這支手機的 Safari。清除瀏覽器資料、或很久沒開這個網站，進度都可能不見，建議每週備份一次（貼到備忘錄）。${S.bk ? "上次備份：" + esc(S.bk) : "還沒備份過"}</div>
           <div class="row"><button class="btn ghost" id="bk-copy">複製備份</button></div>
@@ -547,7 +573,7 @@ function render() {
           <div class="row"><button class="btn ghost" id="bk-load">還原</button></div>
         </details>
       </div>
-      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a>．版本 11/30d</div>`;
+      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a>．版本 11/30e</div>`;
     $("lang").onclick = e => { const b = e.target.closest("button"); if (!b || !L[b.dataset.k]) return; S.lang = b.dataset.k; save(); render(); };
     $("lv").onclick = e => { const b = e.target.closest("button"); if (!b || !LV[b.dataset.k]) return; S.lv = +b.dataset.k; save(); render(); };
     $("speed").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.speed = b.dataset.k; save(); render(); };
@@ -558,6 +584,8 @@ function render() {
     if (D.tones && S.lv === 1) $("go-tones").onclick = () => go({ name: "tones" });
     $("bk-copy").onclick = async () => { const prev = S.bk; S.bk = today(); if (!(await copy(JSON.stringify(S), "已複製備份文字，貼到備忘錄保存"))) { S.bk = prev; return; } save(); render(); const dt = app.querySelector("details"); if (dt) dt.open = true; };
     if (bkWarn) $("bk-warn").onclick = () => { const dt = app.querySelector("details"); dt.open = true; dt.scrollIntoView({ behavior: "smooth", block: "center" }); };
+    $("log-copy").onclick = () => copy(["lang-speak 診斷紀錄", "版本 " + VER, "時間 " + new Date().toString(), "裝置 " + navigator.userAgent, "語言 " + S.lang + "．語速 " + S.speed, "------", ...LOG].join("\n"), "已複製 " + LOG.length + " 筆，貼給 Claude");
+    $("log-clear").onclick = () => { LOG = []; dlog("清除紀錄"); try { localStorage.setItem(LOGK, "[]"); } catch (e) {} render(); toast("已清除"); };
     $("bk-load").onclick = () => {
       try { const d = JSON.parse($("bk-text").value); if (!isObj(d) || !isObj(d.days)) throw 0; S = sanitize(d); save(); toast("已還原"); render(); }
       catch (e) { toast("備份文字格式不對"); }
@@ -696,9 +724,10 @@ function talk(body, lang, u) {
     turn.querySelector("#tk-s").onclick = () => { if (!locked) next(); };
     turn.querySelector("#tk-r").onclick = async () => {
       if (moved || locked) return;
-      const ui = Object.assign({ btn: turn.querySelector("#tk-r"), heard: turn.querySelector("#tk-heard"), status: turn.querySelector("#tk-st") }, recLimits(lang, l.t));
+      const ui = Object.assign({ btn: turn.querySelector("#tk-r"), heard: turn.querySelector("#tk-heard"), status: turn.querySelector("#tk-st") }, { tgt: l.t }, recLimits(lang, l.t));
       const got = await listen(ui); if (!got || moved || locked || view !== my || g !== run) return;
       const r = score(lang, l.t, got);
+      dlog("評分(對話)", r.pct + "%", r.pass ? "過關" : "沒過", "沒對到：" + (r.words.filter(w => !w.ok).map(w => w.w).join(" ") || "無"));
       turn.querySelector("#tk-m").innerHTML = r.words.map(w => `<span class="${w.ok ? "w-ok" : "w-bad"}">${esc(w.w)}</span>`).join(" ");
       recordSentence(lang, l.t, r.pass, false);
       if (r.pass) { ui.status.textContent = "過關 " + r.pct + "%"; locked = true; ui.btn.disabled = true; turn.querySelector("#tk-s").disabled = true; setTimeout(next, 700); }
@@ -724,8 +753,9 @@ function claudePrompt(lang, u) {
 ${lines}`;
 }
 
-if (synth) { refreshVoices(); try { synth.onvoiceschanged = refreshVoices; } catch (e) {} }
-window.addEventListener("unhandledrejection", e => { const b = $("err"); b.style.display = "block"; b.textContent = "頁面錯誤（請截圖給 Claude）：" + ((e.reason && e.reason.message) || e.reason); });
+const voiceInfo = () => { const n = {}; for (const k of Object.keys(L)) n[k] = voices.filter(v => v && v.lang && v.lang.toLowerCase().startsWith(k)).length; return "語音數 " + voices.length + " " + JSON.stringify(n); };
+if (synth) { refreshVoices(); dlog("載入", voiceInfo(), "辨識", SR ? "有" : "沒有"); try { synth.onvoiceschanged = () => { refreshVoices(); dlog("語音更新", voiceInfo()); }; } catch (e) {} }
+window.addEventListener("unhandledrejection", e => { try { dlog("Promise 錯誤", (e.reason && e.reason.message) || e.reason); } catch (x) {} const b = $("err"); b.style.display = "block"; b.textContent = "頁面錯誤（請截圖給 Claude）：" + ((e.reason && e.reason.message) || e.reason); });
 render();
 window.__app = { score, tokenize, numWords, heardWords, streak, recordSentence, dueList, get S() { return S; }, go };
 }
