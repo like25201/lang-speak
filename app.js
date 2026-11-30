@@ -294,7 +294,8 @@ function listen(ui, retried) {
     }
     if (!SR) { ui.status.textContent = "這個瀏覽器不支援語音辨識，請用 iPhone Safari 開"; return res(""); }
     // 示範音還在播：cancel 之後一樣要等麥克風／喇叭釋放（onend 是非同步的，lastEnd 還沒更新）
-    if (synth) { if (synth.speaking || synth.pending) lastEnd = Date.now(); speakGen++; synth.cancel(); }
+    let cutTTS = false;
+    if (synth) { if (synth.speaking || synth.pending) { lastEnd = Date.now(); cutTTS = true; } speakGen++; synth.cancel(); }
     stopPlay();
     let r;
     try { r = new SR(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; return res(""); }
@@ -309,7 +310,7 @@ function listen(ui, retried) {
     ui.heard.textContent = ""; ui.status.textContent = "啟動麥克風…";
     c.finish = () => {
       if (c.done) return; c.done = true; lastEnd = Date.now(); if (c.started) lastRecEnd = lastEnd;
-      clearTimeout(c.forceT);
+      clearTimeout(c.forceT); clearTimeout(c.wdT);
       if (cur === c) { cur = null; clearTimeout(silT); clearTimeout(maxT); }
       ui.btn.textContent = "● 按我開始唸"; ui.btn.classList.remove("rec-on");
       if (c.discard) { ui.status.textContent = ""; return res(null); }
@@ -319,7 +320,7 @@ function listen(ui, retried) {
       // 沒拿到任何文字、也不是使用者按停或硬錯誤：5 秒內結束的都自動重試一次（iOS 第二次錄音常一開就結束）
       const quickFail = Date.now() - c.t0 < 5000;
       if (!got) { ev("end(無結果)"); diag.textContent = "診斷：" + (ui.prevEv ? ui.prevEv + " → 重試：" : "") + c.ev.join("・") + (c.err ? "（" + c.err + "）" : ""); }
-      if (!got && !retried && !c.userStop && !hardErr && (quickFail || c.err === "audio-capture")) {
+      if (!got && !retried && !c.userStop && !hardErr && (quickFail || c.noAudio || c.err === "audio-capture")) {
         ui.prevEv = c.ev.join("・");
         ui.status.textContent = "重新啟動麥克風…";
         return setTimeout(() => {
@@ -334,7 +335,11 @@ function listen(ui, retried) {
     };
     const pauseMs = ui.pause || 1500;
     r.onstart = () => { ev("start"); if (!c.done) ui.status.textContent = "請唸"; };
-    r.onaudiostart = () => ev("audio");
+    r.onaudiostart = () => {
+      ev("audio");
+      // iOS 剛播完示範音時，麥克風開了卻收不到聲音：4 秒都沒聽到就重開一次（只在第一次）
+      if (!retried) c.wdT = setTimeout(() => { if (!c.done && !c.heardAny && cur === c) { c.noAudio = true; ev("沒收到聲音，重開"); try { r.abort(); } catch (e) {} setTimeout(() => c.finish(), 300); } }, 4000);
+    };
     r.onspeechstart = () => { ev("speech"); c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
     r.onresult = e => {
       if (c.done) return;
@@ -351,7 +356,7 @@ function listen(ui, retried) {
       "no-speech": "沒聽到聲音"
     };
     r.onerror = e => {
-      if (c.done || e.error === "aborted") return;
+      if (c.done || e.error === "aborted" || c.noAudio) return;
       c.err = e.error || "unknown"; ev("err:" + c.err);
       ui.status.textContent = ERR[c.err] || "辨識錯誤：" + c.err;
     };
@@ -365,7 +370,8 @@ function listen(ui, retried) {
     };
     // 距離上次錄音／示範音結束不到 0.6 秒就先等一下，iOS 的麥克風還沒釋放
     // 上一個結束的是錄音：iOS 麥克風釋放比較慢，多等到 1 秒
-    const wait = Math.max(0, (lastRecEnd && lastRecEnd >= lastEnd - 50 ? 1000 : 600) - (Date.now() - lastEnd));
+    // 剛打斷示範音或重試：等 1.2 秒，iOS 音訊從播放切回錄音比較慢
+    const wait = Math.max(0, (cutTTS || retried ? 1200 : lastRecEnd && lastRecEnd >= lastEnd - 50 ? 1000 : 600) - (Date.now() - lastEnd));
     if (wait > 50) setTimeout(begin, wait); else begin();
   });
 }
@@ -541,7 +547,7 @@ function render() {
           <div class="row"><button class="btn ghost" id="bk-load">還原</button></div>
         </details>
       </div>
-      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a>．版本 11/30c</div>`;
+      <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a>．版本 11/30d</div>`;
     $("lang").onclick = e => { const b = e.target.closest("button"); if (!b || !L[b.dataset.k]) return; S.lang = b.dataset.k; save(); render(); };
     $("lv").onclick = e => { const b = e.target.closest("button"); if (!b || !LV[b.dataset.k]) return; S.lv = +b.dataset.k; save(); render(); };
     $("speed").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.speed = b.dataset.k; save(); render(); };
