@@ -19,6 +19,7 @@ h2{font-size:20px;font-weight:900;margin:0 0 8px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
 .seg{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:6px;margin:12px 0}
 .seg button,.pill{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:999px;min-height:44px;padding:0 14px;font:700 15px "Noto Sans TC";cursor:pointer}
+.seg button small{display:block;font:500 11px "JetBrains Mono",monospace;color:var(--sub);margin-top:1px}
 .seg button.on,.pill.on{background:var(--sel);color:var(--blue);border-color:var(--sel)}
 .hero{background:linear-gradient(110deg,var(--blue),var(--teal));color:#fff;border:0}
 .hero .big{font:700 34px/1.1 "JetBrains Mono",monospace}
@@ -84,6 +85,7 @@ button,summary,a{touch-action:manipulation}
 </main>
 <div class="toast" id="toast"></div>
 <script src="data.js"></script>
+<script src="data-more.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

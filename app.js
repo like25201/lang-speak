@@ -14,10 +14,11 @@ const isObj = o => !!o && typeof o === "object" && !Array.isArray(o);
 // 讀進來的資料（localStorage 或使用者貼上的備份）一律驗證，避免壞資料讓畫面掛掉或塞入 HTML
 function sanitize(d) {
   d = isObj(d) ? d : {};
-  const out = { lang: "id", speed: "mid", goal: 20, days: {}, passed: {}, review: {} };
+  const out = { lang: "id", lv: 1, speed: "mid", goal: 20, days: {}, passed: {}, review: {} };
   if (typeof d.lang === "string" && Object.prototype.hasOwnProperty.call(L, d.lang)) out.lang = d.lang;
   if (typeof d.speed === "string" && Object.prototype.hasOwnProperty.call(RATES, d.speed)) out.speed = d.speed;
   if (GOALS.includes(Number(d.goal))) out.goal = Number(d.goal);
+  if ([1, 2, 3].includes(Number(d.lv))) out.lv = Number(d.lv);
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
   if (isObj(d.days)) for (const k of Object.keys(d.days)) { const n = Number(d.days[k]); if (dateRe.test(k) && n >= 0 && n < 1e6) out.days[k] = Math.floor(n); }
   if (isObj(d.passed)) for (const k of Object.keys(d.passed)) if (k.includes("|") && d.passed[k]) out.passed[k] = 1;
@@ -79,8 +80,59 @@ function heardWords(lang, s, digits) {
   const al = L[lang].alias || {};
   return ws.flatMap(w => al[w] ? al[w].split(" ") : [w]).flatMap(w => !/^\d+$/.test(w) ? [w] : digits && w.length > 1 ? [...w].map(c => numWords(lang, c)) : numWords(lang, w).split(" "));
 }
+/* ---------- 日語／韓語：逐字比對 ---------- */
+// 片假名轉平假名、全形轉半形、去掉空白與標點，只留字
+const kata2hira = s => s.replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+const normC = s => kata2hira(String(s).normalize("NFKC").toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, "");
+// 回傳 target 每個字是否在 heard 裡按順序出現（最長共同子序列）
+function lcsMark(a, b) {
+  const n = a.length, m = b.length, dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const ok = new Array(n).fill(false); let i = 0, j = 0;
+  while (i < n && j < m) { if (a[i] === b[j]) { ok[i] = true; i++; j++; } else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++; }
+  return ok;
+}
+function tokenizeC(lang, text) {
+  const lex = L[lang].lex || {};
+  const has = k => Object.prototype.hasOwnProperty.call(lex, k);
+  const out = [];
+  if (lang === "ko") { // 韓語有空格：一個語節一個字卡
+    for (const raw of text.split(/\s+/)) { const w = raw.replace(/[^\p{L}\p{N}]+/gu, ""); if (w) out.push({ w, k: w, m: has(w) ? lex[w][0] : "", h: "" }); }
+    return out;
+  }
+  // 日語沒有空格：依詞庫從左到右取最長的詞，詞庫沒有的字併成一塊
+  // 全是假名的詞只在「詞的開頭」比對（句首、標點後、上一個詞剛結束），避免從「いかが」裡切出「はい」
+  const keys = Object.keys(lex), maxL = keys.reduce((a, k) => Math.max(a, k.length), 1);
+  const kanaOnly = k => /^[\u3040-\u309f\u30a0-\u30ffー]+$/.test(k);
+  const chars = [...text]; let i = 0, run = "";
+  const isW = c => /[\p{L}\p{N}]/u.test(c);
+  const flush = () => { if (run) { out.push({ w: run, k: run, m: "", h: "" }); run = ""; } };
+  while (i < chars.length) {
+    if (!isW(chars[i])) { flush(); i++; continue; }
+    let hit = 0;
+    for (let n = Math.min(maxL, chars.length - i); n >= 1; n--) {
+      const seg = chars.slice(i, i + n); if (!seg.every(isW)) continue;
+      const k = seg.join(""); if (!has(k) || (run && kanaOnly(k))) continue;
+      flush(); out.push({ w: k, k, m: lex[k][0], h: "" }); i += n; hit = 1; break;
+    }
+    if (!hit) { run += chars[i]; i++; }
+  }
+  flush();
+  return out;
+}
+function scoreC(lang, target, heard) {
+  // 日語：iOS 常把「三」寫成「3」，一位數字一律轉成漢字再比
+  // 韓語：「예요／에요」辨識常互換，統一成「에요」
+  const jd = x => lang === "ja" ? x.replace(/[0-9]/g, d => "〇一二三四五六七八九"[d]) : lang === "ko" ? x.replace(/예요/g, "에요") : x;
+  const T = [...jd(normC(target))], ok = lcsMark(T, [...jd(normC(heard))]);
+  const pct = T.length ? Math.round(ok.filter(Boolean).length / T.length * 100) : 0;
+  // 字卡層級標示：一塊裡一半以上的字有聽到就算綠
+  let p = 0; const words = tokenizeC(lang, target).map(t => { const n = [...jd(normC(t.w))].length, got = ok.slice(p, p + n).filter(Boolean).length; p += n; return { w: t.w, ok: n ? got / n >= 0.5 : true }; });
+  return { pct, pass: pct >= 75, words };
+}
 // 依詞庫斷詞（最長 3 音節）
 function tokenize(lang, text) {
+  if (L[lang].cjk) return tokenizeC(lang, text);
   const lex = L[lang].lex;
   const has = k => Object.prototype.hasOwnProperty.call(lex, k);
   const raw = text.split(/\s+/).map(w => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(w => norm(w));
@@ -97,10 +149,13 @@ function tokenize(lang, text) {
   }
   return out;
 }
-const hintOf = (lang, text) => tokenize(lang, text).map(t => t.h || t.w).join("・");
+// 日韓用每句的 p（拼音）；印尼越南用詞庫的近似音
+const hintOf = (lang, text) => { if (L[lang].cjk) { const x = findItem(lang, text); return x && x.p ? x.p : ""; } return tokenize(lang, text).map(t => t.h || t.w).join("・"); };
 // 評分：逐字比對，回傳每字對錯
 function score(lang, target, heard) {
-  const want = norm(target).split(" ").filter(Boolean);
+  if (L[lang].cjk) return scoreC(lang, target, heard);
+  const al = L[lang].alias || {}; // 目標句也套用同義寫法（例如 iya → ya），不然原文自己唸都對不上
+  const want = norm(target).split(" ").filter(Boolean).flatMap(w => al[w] ? al[w].split(" ") : [w]);
   const one = digits => {
     const pool = heardWords(lang, heard, digits);
     const words = want.map(w => { const k = pool.indexOf(w); if (k >= 0) { pool.splice(k, 1); return { w, ok: true }; } return { w, ok: false }; });
@@ -242,7 +297,12 @@ function recordSentence(lang, t, pass, fromReview) {
   save();
 }
 function dueList(lang) { const t = today(); return Object.keys(S.review).filter(k => k.startsWith(lang + "|") && S.review[k].due <= t).map(k => k.slice(lang.length + 1)); }
-function findZh(lang, t) { for (const u of L[lang].units) for (const x of [...u.lines, ...u.extra]) if (x.t === t) return x.z; return ""; }
+function findItem(lang, t) { for (const u of L[lang].units) for (const x of [...u.lines, ...u.extra]) if (x.t === t) return x; return null; }
+function findZh(lang, t) { const x = findItem(lang, t); return x ? x.z : ""; }
+const LV = { 1: "初階", 2: "中階", 3: "高階" }, LV_CEFR = { 1: "A1–A2", 2: "B1–B2", 3: "C1–C2" };
+const lvOf = u => u.lv || 1;
+const LV_DESC = { 1: "能用常用句打招呼、問簡單的事（對方講慢一點）", 2: "能聊經驗、計畫，說出理由和看法", 3: "能流利表達感受與立場、勸說、協調、用俗語" };
+const unitNo = (D, ui) => D.units.slice(0, ui + 1).filter(x => lvOf(x) === lvOf(D.units[ui])).length;
 
 /* ---------- 共用：練習卡 ---------- */
 // item {t,z}; opts {hide, fromReview, onPass}
@@ -265,7 +325,7 @@ function practiceCard(host, lang, item, opts = {}) {
   function paintText() {
     q("pc-t").textContent = revealed ? item.t : "（先試著自己說）";
     q("pc-z").textContent = item.z;
-    q("pc-h").textContent = revealed ? "近似音：" + hintOf(lang, item.t) : "";
+    const h = hintOf(lang, item.t); q("pc-h").textContent = revealed && h ? (L[lang].cjk ? "拼音：" : "近似音：") + h : "";
     q("pc-c").style.display = revealed ? "" : "none";
   }
   const chipList = [...toks, { w: item.t, k: "*", m: "單字都過再練", whole: 1 }];
@@ -341,7 +401,7 @@ function render() {
     const c = countToday(), pct = Math.min(100, Math.round(c / S.goal * 100));
     const due = dueList(lang).length;
     app.innerHTML = `
-      <h1>口說練習</h1><div class="sub">零基礎．跟同事、看護聊天．聽 → 唸 → 對話</div>
+      <h1>口說練習</h1><div class="sub">${esc(D.sub || "")}．聽 → 唸 → 對話</div>
       <div class="seg" id="lang">${Object.keys(L).map(k => `<button data-k="${esc(k)}" class="${k === lang ? "on" : ""}">${esc(L[k].name)}</button>`).join("")}</div>
       <div class="card hero">
         <div class="sub">今天唸對</div>
@@ -353,9 +413,11 @@ function render() {
         <button class="btn" id="go-review">複習 ${due} 句</button>
         <button class="btn ghost" id="go-quick">現場速查</button>
       </div>
-      ${D.tones ? '<button class="unit" id="go-tones"><span class="n">♪</span><span class="t">聲調熱身<br><span class="sub">先聽懂 6 個聲調再開始</span></span><span class="p">›</span></button>' : ""}
-      ${D.units.map((u, i) => { const items = practiceItems(lang, i), p = items.filter(x => S.passed[keyOf(lang, x.t)]).length;
-        return `<button class="unit" data-u="${i}"><span class="n">${i + 1}</span><span class="t">${esc(u.title)}</span><span class="p ${p === items.length ? "full" : ""}">${p}/${items.length}</span></button>`; }).join("")}
+      <div class="seg" id="lv">${[1, 2, 3].map(n => `<button data-k="${n}" class="${S.lv === n ? "on" : ""}">${LV[n]}<small>${LV_CEFR[n]}</small></button>`).join("")}</div>
+      <div class="sub" style="margin:-4px 0 10px">${esc(LV_DESC[S.lv])}</div>
+      ${D.tones && S.lv === 1 ? '<button class="unit" id="go-tones"><span class="n">♪</span><span class="t">聲調熱身<br><span class="sub">先聽懂 6 個聲調再開始</span></span><span class="p">›</span></button>' : ""}
+      ${D.units.map((u, i) => { if (lvOf(u) !== S.lv) return ""; const items = practiceItems(lang, i), p = items.filter(x => S.passed[keyOf(lang, x.t)]).length;
+        return `<button class="unit" data-u="${i}"><span class="n">${unitNo(D, i)}</span><span class="t">${esc(u.title)}</span><span class="p ${p === items.length ? "full" : ""}">${p}/${items.length}</span></button>`; }).join("")}
       <div class="sub" style="margin:4px 0 14px">${esc(D.note)}</div>
       <div class="card">
         <h2>設定</h2>
@@ -372,12 +434,13 @@ function render() {
       </div>
       <div class="sub">需要 iPhone Safari 開啟。句子由 AI 撰寫，建議請母語同事確認。<a href="test.html">測試頁</a></div>`;
     $("lang").onclick = e => { const b = e.target.closest("button"); if (!b || !L[b.dataset.k]) return; S.lang = b.dataset.k; save(); render(); };
+    $("lv").onclick = e => { const b = e.target.closest("button"); if (!b || !LV[b.dataset.k]) return; S.lv = +b.dataset.k; save(); render(); };
     $("speed").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.speed = b.dataset.k; save(); render(); };
     $("goal").onclick = e => { const b = e.target.closest("button"); if (!b) return; S.goal = +b.dataset.k; save(); render(); };
-    app.querySelectorAll("[data-u]").forEach(b => b.onclick = () => go({ name: "unit", u: +b.dataset.u, step: "listen" }));
+    app.querySelectorAll("[data-u]").forEach(b => b.onclick = () => go({ name: "unit", lang, u: +b.dataset.u, step: "listen" }));
     $("go-review").onclick = () => go({ name: "review", i: 0, list: dueList(lang) });
     $("go-quick").onclick = () => go({ name: "quick" });
-    if (D.tones) $("go-tones").onclick = () => go({ name: "tones" });
+    if (D.tones && S.lv === 1) $("go-tones").onclick = () => go({ name: "tones" });
     $("bk-copy").onclick = () => copy(JSON.stringify(S), "已複製備份文字");
     $("bk-load").onclick = () => {
       try { const d = JSON.parse($("bk-text").value); if (!isObj(d) || !isObj(d.days)) throw 0; S = sanitize(d); save(); toast("已還原"); render(); }
@@ -387,16 +450,17 @@ function render() {
   }
   if (view.name === "unit") {
     const u = D.units[view.u];
+    if (!u || (view.lang && view.lang !== lang)) { go({ name: "home" }); return; } // 舊的瀏覽紀錄指到別的語言：回首頁
     const steps = [["listen","① 聽"],["drill","② 跟讀"],["talk","③ 對話"],["solo","④ 挑戰"]];
     app.innerHTML = `
-      <div class="top"><button class="back" id="back">‹ 返回</button><span class="sub">${esc(D.name)}．單元 ${view.u + 1}</span></div>
+      <div class="top"><button class="back" id="back">‹ 返回</button><span class="sub">${esc(D.name)}．${LV[lvOf(u)]}．單元 ${unitNo(D, view.u)}</span></div>
       <h1>${esc(u.title)}</h1>
       <div class="seg" id="steps">${steps.map(([k, n]) => `<button data-k="${k}" class="${view.step === k ? "on" : ""}">${n}</button>`).join("")}</div>
       <div id="body"></div>
       <div class="card"><h2>跟 Claude 自由對話</h2><div class="sub">複製後貼到 Claude App，開語音模式練這個情境。</div>
         <div class="row"><button class="btn ghost" id="claude">複製給 Claude 的練習指令</button></div></div>`;
     $("back").onclick = () => go({ name: "home" });
-    $("steps").onclick = e => { const b = e.target.closest("button"); if (!b) return; go({ name: "unit", u: view.u, step: b.dataset.k }); };
+    $("steps").onclick = e => { const b = e.target.closest("button"); if (!b) return; go({ name: "unit", lang, u: view.u, step: b.dataset.k }); };
     $("claude").onclick = () => copy(claudePrompt(lang, u), "已複製，貼到 Claude 即可");
     const body = $("body");
     if (view.step === "listen") {
@@ -443,9 +507,9 @@ function render() {
     return;
   }
   if (view.name === "quick") {
-    const qs = []; D.units.forEach(u => [...u.lines, ...u.extra].forEach(x => { if (x.q) qs.push(x); }));
+    const qs = []; D.units.forEach(u => lvOf(u) === S.lv && [...u.lines, ...u.extra].forEach(x => { if (x.q) qs.push(x); }));
     app.innerHTML = `<div class="top"><button class="back" id="back">‹ 返回</button><span class="sub">${esc(D.name)}</span></div>
-      <h1>現場速查</h1><div class="sub" style="margin-bottom:12px">點一下用正常語速播給對方聽；按「大字」可以直接拿手機給對方看。</div>
+      <h1>現場速查．${LV[S.lv]}</h1><div class="sub" style="margin-bottom:12px">點一下用正常語速播給對方聽；按「大字」可以直接拿手機給對方看。</div>
       ${qs.map((x, i) => `<div class="quick"><div class="tx">${esc(x.t)}</div><div class="zh">${esc(x.z)}</div>
         <div class="row"><button class="pill" data-p="${i}">▶ 播放</button><button class="pill" data-b="${i}">大字</button></div></div>`).join("")}`;
     $("back").onclick = () => go({ name: "home" });
@@ -460,6 +524,7 @@ function render() {
   }
   if (view.name === "tones") {
     const T = D.tones;
+    if (!T) { go({ name: "home" }); return; }
     app.innerHTML = `<div class="top"><button class="back" id="back">‹ 返回</button><span class="sub">越南語</span></div>
       <h1>聲調熱身</h1><div class="sub">同一個音 ma，聲調不同意思就不同。先點每一個聽，再玩下面的聽音測驗。</div>
       <div class="card"><div class="tones" id="learn">${T.map((t, i) => `<button class="tone" data-i="${i}"><b>${esc(t.t)}</b><span>${esc(t.n)}<br>${esc(t.d)}<br>${esc(t.z)}</span></button>`).join("")}</div></div>
@@ -506,7 +571,7 @@ function talk(body, lang, u) {
       <div class="row"><button class="btn" id="tk-r">● 按我開始唸</button><button class="pill" id="tk-s">跳過</button></div>
       <div class="heard" id="tk-heard"></div><div class="mark" id="tk-m"></div><div class="status" id="tk-st"></div></div>`;
     turn.querySelector(".phrase").textContent = l.z;
-    turn.querySelector("#tk-h").onclick = () => { turn.querySelector("#tk-ht").textContent = l.t + "（" + hintOf(lang, l.t) + "）"; speak(l.t, { lang }); };
+    turn.querySelector("#tk-h").onclick = () => { const h = hintOf(lang, l.t); turn.querySelector("#tk-ht").textContent = l.t + (h ? "（" + h + "）" : ""); speak(l.t, { lang }); };
     // 這一句只能往下走一次：唸對後 700ms 內再按跳過／再唸一次，不會重複前進
     let moved = false, locked = false;
     const next = () => { if (moved || view !== my || g !== run) return; moved = true; stopRec(true); addBub(l); i++; step(g); };
@@ -526,11 +591,14 @@ function talk(body, lang, u) {
 }
 
 function claudePrompt(lang, u) {
-  const D = L[lang];
+  const D = L[lang], lv = lvOf(u);
   const lines = u.lines.map(l => (l.s === "Y" ? "我：" : "對方：") + l.t + "（" + l.z + "）").join("\n");
-  return `請陪我用${D.name}${lang === "vi" ? "（北部口音）" : ""}練習口說。我是零基礎的台灣人（男性，在台灣做瓦斯抄表），常跟${lang === "vi" ? "越南" : "印尼"}籍的移工同事、看護聊天。今天練習的情境是「${u.title}」。
+  const lvTxt = { 1: "我是初學者（約 CEFR A1–A2）。你每次只說一句短句，講慢一點，用最常用的字。",
+    2: "我是中階程度（約 CEFR B1–B2）。你用自然口語，一次一到兩句，可以問我原因、經驗和想法，讓我多說一點。",
+    3: "我是高階程度（約 CEFR C1–C2）。你用母語者正常的說法和語速，可以用俗語、委婉說法，追問細節、提出不同意見，逼我把理由講完整。" }[lv];
+  return `請陪我用${D.name}${D.accent ? "（" + D.accent + "）" : ""}練習口說。${D.me}今天練習的情境是「${u.title}」，${LV[lv]}。
 規則：
-1. 你扮演對方（看護或移工同事），用日常口語，每次只說一句短句，講慢一點。
+1. 你扮演${u.role || D.who}。${lvTxt}
 2. 每句後面用括號附中文意思。
 3. 我回答後，指出我用錯或聽起來不對的字，給正確說法，再繼續對話。
 4. 我卡住時，給我可以照著說的句子。
