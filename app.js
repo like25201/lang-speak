@@ -298,9 +298,12 @@ function listen(ui, retried) {
     stopPlay();
     let r;
     try { r = new SR(); } catch (err) { ui.status.textContent = "無法啟動麥克風：" + err.message; return res(""); }
-    const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false, started: false, userStop: false, err: "" };
+    const c = { r, ui, done: false, discard: false, forceT: 0, t0: Date.now(), heardAny: false, started: false, userStop: false, err: "", ev: [] };
+    // 診斷：記錄辨識事件與時間，失敗時顯示在畫面上，方便截圖回報
+    const ev = n => c.ev.push(n + " " + ((Date.now() - c.t0) / 1000).toFixed(1) + "s");
+    const diag = diagEl(ui); diag.textContent = "";
     cur = c;
-    r.lang = L[S.lang].code; r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+    r.lang = L[S.lang].code; r.interimResults = true; r.continuous = true; // iOS 單次模式唸到逗號停一下就結束；改成連續，由下面的停頓計時器自己停 r.maxAlternatives = 1;
     let fin = "", last = "";
     ui.btn.textContent = "■ 唸完按我停"; ui.btn.classList.add("rec-on");
     ui.heard.textContent = ""; ui.status.textContent = "啟動麥克風…";
@@ -313,13 +316,16 @@ function listen(ui, retried) {
       const got = (fin || last).trim();
       const hardErr = c.err && c.err !== "no-speech" && c.err !== "audio-capture";
       // iOS 剛結束上一次錄音／示範音時，新的麥克風會無聲結束（或回 audio-capture 麥克風被占用）：自動重試一次
-      const silentFail = !c.heardAny && Date.now() - c.t0 < 2500;
-      if (!got && !retried && !c.userStop && !hardErr && (silentFail || c.err === "audio-capture")) {
+      // 沒拿到任何文字、也不是使用者按停或硬錯誤：5 秒內結束的都自動重試一次（iOS 第二次錄音常一開就結束）
+      const quickFail = Date.now() - c.t0 < 5000;
+      if (!got) { ev("end(無結果)"); diag.textContent = "診斷：" + (ui.prevEv ? ui.prevEv + " → 重試：" : "") + c.ev.join("・") + (c.err ? "（" + c.err + "）" : ""); }
+      if (!got && !retried && !c.userStop && !hardErr && (quickFail || c.err === "audio-capture")) {
+        ui.prevEv = c.ev.join("・");
         ui.status.textContent = "重新啟動麥克風…";
         return setTimeout(() => {
           // 重試空檔裡換了畫面／換了句子／又按了別的錄音：不要在舊按鈕上開麥克風
           if (!ui.btn.isConnected || cur || (synth && (synth.speaking || synth.pending))) return res(null);
-          listen(ui, true).then(res);
+          listen(ui, true).then(r2 => { ui.prevEv = ""; res(r2); });
         }, 700);
       }
       if (!got && !c.err) ui.status.textContent = c.userStop && !c.started ? "" : "沒聽到聲音，再試一次";
@@ -327,8 +333,9 @@ function listen(ui, retried) {
       res(got);
     };
     const pauseMs = ui.pause || 1500;
-    r.onstart = () => { if (!c.done) ui.status.textContent = "請唸"; };
-    r.onspeechstart = () => { c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
+    r.onstart = () => { ev("start"); if (!c.done) ui.status.textContent = "請唸"; };
+    r.onaudiostart = () => ev("audio");
+    r.onspeechstart = () => { ev("speech"); c.heardAny = true; if (!c.done) ui.status.textContent = "聽到聲音了"; };
     r.onresult = e => {
       if (c.done) return;
       let t = ""; for (let j = 0; j < e.results.length; j++) { const x = e.results[j]; t += x[0].transcript; if (x.isFinal) fin = t; }
@@ -345,7 +352,7 @@ function listen(ui, retried) {
     };
     r.onerror = e => {
       if (c.done || e.error === "aborted") return;
-      c.err = e.error || "unknown";
+      c.err = e.error || "unknown"; ev("err:" + c.err);
       ui.status.textContent = ERR[c.err] || "辨識錯誤：" + c.err;
     };
     r.onend = () => c.finish();
@@ -357,11 +364,17 @@ function listen(ui, retried) {
       try { r.start(); c.started = true; } catch (err) { c.err = "start"; c.discard = false; fin = last = ""; c.finish(); ui.status.textContent = "無法啟動麥克風：" + err.message; }
     };
     // 距離上次錄音／示範音結束不到 0.6 秒就先等一下，iOS 的麥克風還沒釋放
-    const wait = Math.max(0, 600 - (Date.now() - lastEnd));
+    // 上一個結束的是錄音：iOS 麥克風釋放比較慢，多等到 1 秒
+    const wait = Math.max(0, (lastRecEnd && lastRecEnd >= lastEnd - 50 ? 1000 : 600) - (Date.now() - lastEnd));
     if (wait > 50) setTimeout(begin, wait); else begin();
   });
 }
 const recording = () => !!cur;
+function diagEl(ui) {
+  let d = ui.status.nextElementSibling;
+  if (!d || !d.classList.contains("diag")) { d = document.createElement("div"); d.className = "diag"; ui.status.after(d); }
+  return d;
+}
 // 依句子長度決定錄音時限與停頓判定：長句、日韓給多一點時間，初學者唸不完不會被切掉
 function recLimits(lang, text) {
   const cjk = !!L[lang].cjk, units = cjk ? [...normC(text)].length / 2.5 : norm(text).split(" ").filter(Boolean).length;
